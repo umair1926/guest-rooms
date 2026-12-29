@@ -190,10 +190,10 @@ const nights=b=>isOpen(b)?b.status==='in'?Math.max(1,num(today())-num(b.in)):0:n
 const fmt=(s,o={weekday:'short',day:'numeric',month:'short'})=>new Date(num(s)*864e5).toLocaleDateString('en-GB',{...o,timeZone:'UTC'});
 const pl=(n,w)=>n+' '+w+(n===1?'':'s');
 // Only the owner makes changes. The database rules enforce this; the page just hides the controls.
-const EDITS=new Set(['new', 'in', 'out', 'clean', 'edit', 'cancel', 'restore', 'line', 'void', 'settings', 'rates', 'room', 'unexample', 'examples', 'delroom', 'early', 'uncheck', 'reopen', 'extend', 'noshow', 'wa', 'move']);
+const EDITS=new Set(['new', 'in', 'out', 'clean', 'edit', 'cancel', 'restore', 'line', 'void', 'settings', 'rates', 'room', 'unexample', 'examples', 'delroom', 'early', 'uncheck', 'reopen', 'extend', 'noshow', 'wa', 'move', 'addroom']);
 const fOut=(b,o)=>isOpen(b)?'no check-out date':fmt(b.out,o),fN=b=>isOpen(b)?b.status==='in'?pl(nights(b),'night')+' so far':'':pl(nights(b),'night');
 const S={ro:true,rooms:[],books:[],set:{},rt:{},view:'today',start:null,ready:{},fresh:{}};
-let db,dl,usr,me=null,openId=null,draft=null,undoFn=null,toastT,shown='';
+let db,dl,usr,me=null,openId=null,openOne=false,draft=null,undoFn=null,toastT,shown='';
 const holder='h'+Math.random().toString(36).slice(2);
 const room=id=>S.rooms.find(r=>r.id===id),rname=b=>room(b.room)?.name||b.roomName||'Removed room';
 const money=n=>(S.set.currency?S.set.currency+' ':'')+Number(n||0).toLocaleString('en-GB');
@@ -213,6 +213,13 @@ function bill(b){
   const rent=off||b.gratis?0:(rate||0)*n,extra=b.gratis==='all'?0:sum(ch),total=rent+nt+extra,paid=sum(py);
   return{rate,n,nr,nt,ch,py,rent,total,paid,due:Math.round((total-paid)*100)/100,unset:!off&&!b.gratis&&rate==null};
 }
+// One guest can have several rooms. Each room is its own booking; the later ones carry the id of the first in "party".
+const key=b=>b.party||b.id,uniq=l=>[...new Set(l)],byId=i=>S.books.find(x=>x.id===i),idsOf=x=>x.ids?x.ids.split(' '):[x.id];
+const mates=b=>{const o=x=>S.rooms.findIndex(r=>r.id===x.room);return S.books.filter(x=>key(x)===key(b)).sort((a,c)=>o(a)-o(c)||(a.in<c.in?-1:1))};
+const andJoin=l=>l.length<2?l.join(''):l.slice(0,-1).join(', ')+' and '+l[l.length-1],roomsOf=l=>andJoin(l.map(rname));
+// What the guest owes for all rooms together. A room not checked into yet counts only for what was paid in advance.
+const part=b=>{const l=bill(b);return b.status==='booked'?-l.paid:l.due},pdue=b=>Math.round(sum(mates(b).map(x=>({amount:part(x)})))*100)/100;
+const same=(l,f)=>l.every(x=>f(x)===f(l[0]));
 const live=b=>b.status==='booked'||b.status==='in';
 // A guest who is past their leaving date still occupies the room tonight.
 const end=b=>b.status==='in'&&b.out<today()?add(today(),1):b.out;
@@ -221,7 +228,9 @@ const label={booked:'Not checked in',in:'Checked in',out:'Checked out',cancelled
 const when=t=>t?new Date(t).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
 const tag=b=>`<span class="tag ${esc(b.status)}">${esc(stat(b))}</span>`;
 // Which button a booking needs now. Before the arrival date there is none in lists.
-const step=b=>b.status==='in'?`<button data-act="out" data-id="${esc(b.id)}">Check out</button>`:b.status==='booked'&&b.in<=today()&&b.out>today()?`<button data-act="in" data-id="${esc(b.id)}">Check in</button>`:'';
+const idA=l=>`data-ids="${esc(l.map(b=>b.id).join(' '))}"`,step=(l,b=l[0])=>b.status==='in'?`<button data-act="out" ${idA(l)}>Check out</button>`:b.status==='booked'&&b.in<=today()&&b.out>today()?`<button data-act="in" ${idA(l)}>Check in</button>`:'';
+// Rooms of one guest with the same dates and status share one line in the lists.
+const packs=l=>{const m=new Map();for(const b of l){const k=[key(b),b.status,!!b.noshow,b.in,b.out].join('|');m.has(k)?m.get(k).push(b):m.set(k,[b])}return[...m.values()]};
 const body=x=>{const o={...x};delete o.id;return JSON.parse(JSON.stringify(o))};
 const why=e=>e?.say||({quota_exceeded:'Storage is full, so this was not saved.',invalid_argument:'This was not saved.',revoked:'The connection was lost. Close the app and open it again.'}[e?.code]||'That did not save. Close the app, open it again and retry.');
 const say=t=>Object.assign(new Error(t),{say:t}),wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -261,7 +270,7 @@ function state(r){
   if(r.hk==='dirty')return{c:'dirty',t:'Needs cleaning',s:''};
   const n=bs.find(b=>b.in>t);return{c:'free',t:'Free',s:n?'Next guest '+fmt(n.in):'No bookings ahead'};
 }
-function brow(b,btn){return`<div class="row"><button class="open" data-act="view" data-id="${esc(b.id)}"><b>${esc(b.guest)}</b> ${tag(b)} <span class="tag gt" style="${gvars(grp(b))}">${GROUPS[grp(b)][0]}</span><small>${esc(rname(b))}, ${[isOpen(b)?'from '+fmt(b.in)+', no check-out date':fmt(b.in)+' to '+fmt(b.out),fN(b)].filter(Boolean).join(', ')}${S.set.money&&b.status!=='booked'&&bill(b).due>0?', <b class="err">owes '+esc(money(bill(b).due))+'</b>':''}</small></button>${btn}</div>`}
+function brow(l,btn){const b=l[0],ow=S.set.money&&b.status!=='booked'?pdue(b):0;return`<div class="row"><button class="open" data-act="view" data-id="${esc(b.id)}"><b>${esc(b.guest)}</b> ${tag(b)} <span class="tag gt" style="${gvars(grp(b))}">${GROUPS[grp(b)][0]}</span><small>${esc(roomsOf(l))}${l.length>1?' ('+l.length+' rooms)':''}, ${[isOpen(b)?'from '+fmt(b.in)+', no check-out date':fmt(b.in)+' to '+fmt(b.out),fN(b)].filter(Boolean).join(', ')}${ow>0?', <b class="err">owes '+esc(money(ow))+'</b>':''}</small></button>${btn}</div>`}
 const cats=()=>[...new Set(S.rooms.map(r=>r.cat||''))];
 // Rooms under a heading for each category; no headings when there is only one group.
 const grouped=(f,h)=>{const c=cats();return c.map(k=>(c.length>1?h(k||'Other rooms'):'')+S.rooms.filter(r=>(r.cat||'')===k).map(f).join('')).join('')};
@@ -273,7 +282,7 @@ function vToday(){
   const by=new Map(st);$('board').innerHTML=grouped(r=>{const s=by.get(r);return`<button class="key ${s.c}" data-act="tile" data-id="${esc(r.id)}"><b>${esc(r.name)}</b><strong>${esc(s.t)}</strong><span>${esc(s.s)}</span></button>`},k=>`<h3>${esc(k)}</h3>`)||'<p>No rooms yet. Add one under Rooms.</p>';
   const a=S.books.filter(b=>b.status==='booked'&&b.in<=t),l=S.books.filter(b=>b.status==='in'&&b.out<=t),d=S.rooms.filter(r=>r.hk==='dirty');
   const sec=(h,x,none)=>`<div><h2 style="margin-bottom:12px">${h}</h2>${x.join('')||`<p class="mute row">${none}</p>`}</div>`;
-  $('lists').innerHTML=sec('Arriving',a.map(b=>brow(b,`<span class="two2">${step(b)}${b.in<t?`<button class="danger" data-act="noshow" data-id="${esc(b.id)}">Did not arrive</button>`:''}</span>`)),'Nobody is due today.')+sec('Leaving',l.map(b=>brow(b,`<button data-act="out" data-id="${esc(b.id)}">Check out</button>`)),'Nobody is leaving today.')+sec('To clean',d.map(r=>`<div class="row"><div><b>${esc(r.name)}</b></div><button data-act="clean" data-id="${esc(r.id)}">Mark clean</button></div>`),'All rooms are clean.');
+  $('lists').innerHTML=sec('Arriving',packs(a).map(l=>brow(l,`<span class="two2">${step(l)}${l[0].in<t?`<button class="danger" data-act="noshow" ${idA(l)}>Did not arrive</button>`:''}</span>`)),'Nobody is due today.')+sec('Leaving',packs(l).map(l=>brow(l,`<button data-act="out" ${idA(l)}>Check out</button>`)),'Nobody is leaving today.')+sec('To clean',d.map(r=>`<div class="row"><div><b>${esc(r.name)}</b></div><button data-act="clean" data-id="${esc(r.id)}">Mark clean</button></div>`),'All rooms are clean.');
 }
 const CW=44,mon=s=>s.slice(0,8)+'01',addM=(s,k)=>{const[y,m]=s.split('-').map(Number);return new Date(Date.UTC(y,m-1+k,1)).toISOString().slice(0,10)},mName=s=>fmt(s,{month:'long',year:'numeric'});
 const isWe=d=>[0,6].includes(new Date(d+'T00:00:00Z').getUTCDay());
@@ -341,11 +350,11 @@ function vCal(){
 }
 function found(){
   const q=$('q').value.trim().toLowerCase(),f=$('flt').value;
-  return S.books.filter(b=>(f==='all'||(f==='up'?live(b):f==='past'?b.status==='out':f==='open'?live(b)&&isOpen(b):f==='owed'?b.status!=='booked'&&bill(b).due>0:b.status==='cancelled'))&&(!q||[b.guest,b.phone,b.host,rname(b),b.notes,tname(b),GROUPS[grp(b)][0],room(b.room)?.cat].join(' ').toLowerCase().includes(q))).sort((a,b)=>(a.in<b.in?-1:1)*(f==='up'?1:-1));
+  return S.books.filter(b=>(f==='all'||(f==='up'?live(b):f==='past'?b.status==='out':f==='open'?live(b)&&isOpen(b):f==='owed'?b.status!=='booked'&&pdue(b)>0:b.status==='cancelled'))&&(!q||[b.guest,b.phone,b.host,rname(b),b.notes,tname(b),GROUPS[grp(b)][0],room(b.room)?.cat].join(' ').toLowerCase().includes(q))).sort((a,b)=>(a.in<b.in?-1:1)*(f==='up'?1:-1));
 }
 function vBooks(){
-  const l=found(),ow=S.set.money&&$('flt').value==='owed'&&l.length;$('csv').hidden=!dl||!l.length;
-  $('blist').innerHTML=(ow?`<p style="padding-bottom:12px"><b>${esc(money(l.reduce((a,b)=>a+bill(b).due,0)))}</b> owed by ${pl(l.length,'guest')}</p>`:'')+l.slice(0,200).map(b=>brow(b,step(b))).join('')+(l.length>200?`<p class="mute">Showing 200 of ${l.length}. Search to narrow the list.</p>`:'')||'<p class="mute row">No bookings here.</p>';
+  const F=found(),l=packs(F),own=[...new Map(F.map(b=>[key(b),b])).values()],ow=S.set.money&&$('flt').value==='owed'&&l.length;$('csv').hidden=!dl||!l.length;
+  $('blist').innerHTML=(ow?`<p style="padding-bottom:12px"><b>${esc(money(own.reduce((a,b)=>a+pdue(b),0)))}</b> owed by ${pl(own.length,'guest')}</p>`:'')+l.slice(0,200).map(q=>brow(q,step(q))).join('')+(l.length>200?`<p class="mute">Showing 200 of ${l.length}. Search to narrow the list.</p>`:'')||'<p class="mute row">No bookings here.</p>';
 }
 function vRooms(){
   $('norates').hidden=S.ro||!S.set.money||!S.rooms.length||cats().every(c=>types().every(t=>rateOf(c,t.id)!=null));
@@ -356,12 +365,22 @@ const open=h=>{openId=null;D.style.width='';D.innerHTML=h;if(!D.open)D.showModal
 D.addEventListener('close',()=>{draft=null;openId=null});
 
 function billHtml(b){
-  const l=bill(b),li=(t,a,x='')=>`<div class="ln"><span>${t}</span><b>${a}</b>${x}</div>`,rm=(k,x)=>`<button class="plain" data-act="void" data-list="${k}" data-line="${esc(x.id)}" data-id="${esc(b.id)}" aria-label="Remove ${esc(x.kind)}">Remove</button>`;
+  const L=mates(b);if(L.length>1)return billAll(L);const l=bill(b),li=(t,a,x='')=>`<div class="ln"><span>${t}</span><b>${a}</b>${x}</div>`,rm=(k,x)=>`<button class="plain" data-act="void" data-list="${k}" data-line="${esc(x.id)}" data-id="${esc(b.id)}" aria-label="Remove ${esc(x.kind)}">Remove</button>`;
   const by=x=>[fmt(x.date,{day:'numeric',month:'short'}),x.note,S.names?.[x.by]&&'by '+S.names[x.by]].filter(Boolean).map(esc).join(', ');
   return`<div class="bill"><h3>Bill</h3>${li(b.status==='cancelled'?'Booking cancelled, no rent':b.gratis==='all'&&b.stay==='perm'?'Permanent guest, no charges':b.gratis?GR[b.gratis]:l.unset?'Room rent<small class="err">No rate set for this room and guest type</small>':'Room rent<small>'+pl(l.n,'night')+' at '+esc(money(l.rate))+'</small>',esc(money(l.rent)))}${b.status!=='cancelled'&&l.nr?li(NIGHTLY+'<small>'+pl(l.n,'night')+' at '+esc(money(l.nr))+'</small>',b.gratis==='all'?'Free':esc(money(l.nt))):''}
 ${l.ch.map(x=>li(esc(x.kind)+'<small>'+by(x)+'</small>',(b.gratis==='all'?'Free, ':'')+esc(money(x.amount)),rm('charges',x))).join('')}<div class="ln tot"><span>Total</span><b>${esc(money(l.total))}</b></div>
 ${l.py.map(x=>li('Paid, '+esc(x.kind)+'<small>'+by(x)+'</small>',esc(money(x.amount)),rm('pays',x))).join('')}<div class="ln tot"><span>${l.due<0?'To refund':'Still to pay'}</span><b class="${l.due>0?'err':''}">${esc(money(Math.abs(l.due)))}</b></div>
 <div class="acts"><button data-act="line" data-list="charges" data-id="${esc(b.id)}">Add charge</button><button data-act="line" data-list="pays" data-id="${esc(b.id)}">Add payment</button><button data-act="copybill" data-id="${esc(b.id)}">Copy bill</button></div></div>`;
+}
+// One bill for all the rooms of a guest.
+function billSum(L){const q=L.map(b=>({b,l:bill(b)})),t=f=>q.reduce((a,x)=>a+f(x.l),0);return{q,total:t(l=>l.total),paid:t(l=>l.paid),nt:t(l=>l.nt),due:Math.round(t(l=>l.due)*100)/100,ch:q.flatMap(x=>x.l.ch.map(c=>({...c,b:x.b}))),py:q.flatMap(x=>x.l.py.map(c=>({...c,b:x.b})))}}
+function billAll(L){
+  const o=billSum(L),at=esc((L.find(live)||L[0]).id),li=(t,a,x='')=>`<div class="ln"><span>${t}</span><b>${a}</b>${x}</div>`,rm=(k,x)=>`<button class="plain" data-act="void" data-list="${k}" data-line="${esc(x.id)}" data-id="${esc(x.b.id)}" aria-label="Remove ${esc(x.kind)}">Remove</button>`,by=x=>[fmt(x.date,{day:'numeric',month:'short'}),x.note,S.names?.[x.by]&&'by '+S.names[x.by]].filter(Boolean).map(esc).join(', ');
+  const on=o.q.filter(x=>x.b.status!=='cancelled'),rn=on.reduce((a,x)=>a+(x.b.gratis==='all'?0:x.l.n),0),nr=on.length&&same(on,x=>x.l.nr)?on[0].l.nr:null;
+  return`<div class="bill"><h3>Bill for all rooms</h3>${o.q.map(({b,l})=>li(esc(rname(b))+(b.status==='cancelled'?'<small>Cancelled, no rent</small>':b.gratis?'<small>'+GR[b.gratis]+'</small>':l.unset?'<small class="err">No rate set for this room and guest type</small>':'<small>Room rent, '+pl(l.n,'night')+' at '+esc(money(l.rate))+'</small>'),esc(money(l.rent)))).join('')}${o.nt?li(NIGHTLY+(nr!=null?'<small>'+pl(rn,'room night')+' at '+esc(money(nr))+'</small>':'<small>All rooms</small>'),esc(money(o.nt))):''}
+${o.ch.map(x=>li(esc(x.kind)+'<small>'+by(x)+'</small>',(x.b.gratis==='all'?'Free, ':'')+esc(money(x.amount)),rm('charges',x))).join('')}<div class="ln tot"><span>Total</span><b>${esc(money(o.total))}</b></div>
+${o.py.map(x=>li('Paid, '+esc(x.kind)+'<small>'+by(x)+'</small>',esc(money(x.amount)),rm('pays',x))).join('')}<div class="ln tot"><span>${o.due<0?'To refund':'Still to pay'}</span><b class="${o.due>0?'err':''}">${esc(money(Math.abs(o.due)))}</b></div>
+<div class="acts"><button data-act="line" data-list="charges" data-id="${at}">Add charge</button><button data-act="line" data-list="pays" data-id="${at}">Add payment</button><button data-act="copybill" data-id="${at}">Copy bill</button></div></div>`;
 }
 function lineForm(id,list){
   draft=null;const c=list==='charges';
@@ -369,54 +388,62 @@ function lineForm(id,list){
 <div class="two"><label>Amount<input id="l-amt" type="number" inputmode="decimal" min="0" step="any"></label><label>Date<input id="l-date" type="date" value="${today()}"></label></div><label>Note<input id="l-note" maxlength="200" placeholder="${c?'Dinner for 2':'Receipt number'}"></label><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save</button></form>`);
 }
 const extMin=b=>isOpen(b)?b.in>=today()?add(b.in,1):today():add(b.out,1);
-function extForm(id){
-  const b=S.books.find(x=>x.id===id),t=today();draft=null;
-  open(`<form id="f-ext" data-id="${esc(id)}">${head(isOpen(b)?'Set check-out date':'Extend stay')}<p>${esc(b.guest)}, ${esc(rname(b))}. ${isOpen(b)?'No check-out date at present.':'Leaving '+fmt(b.out)+' at present.'}</p><label>New leaving date<input id="e-out" type="date" min="${extMin(b)}" value="${isOpen(b)?add(b.in>t?b.in:t,1):add(b.out>t?b.out:t,1)}"></label><p class="mute" id="e-sum"></p><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">${isOpen(b)?'Save date':'Extend stay'}</button></form>`);extSum();
+const extLow=l=>l.map(extMin).sort().pop();
+function extForm(ids){
+  const l=ids.map(byId),b=l[0],t=today(),op=l.some(isOpen),mx=l.map(x=>x.out).sort().pop();draft=null;
+  open(`<form id="f-ext" data-ids="${esc(ids.join(' '))}">${head(op?'Set check-out date':'Extend stay')}<p>${esc(b.guest)}, ${esc(roomsOf(l))}. ${op?'No check-out date at present.':same(l,x=>x.out)?'Leaving '+fmt(b.out)+' at present.':'The rooms have different leaving dates at present.'}</p><label>New leaving date<input id="e-out" type="date" min="${extLow(l)}" value="${op?add([t,...l.map(x=>x.in)].sort().pop(),1):add(mx>t?mx:t,1)}"></label><p class="mute" id="e-sum"></p><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">${op?'Save date':'Extend stay'}</button></form>`);extSum();
 }
 function extSum(){
-  const b=S.books.find(x=>x.id===$('f-ext').dataset.id),o=$('e-out').value;if(!o||o<extMin(b)){$('e-sum').textContent='Choose '+fmt(extMin(b))+' or later.';return}
-  const n={...b,out:o},c=clash(S.books,b.room,b.in,o,b.id);$('ferr').textContent=c?rname(b)+' is booked for '+c.guest+' from '+fmt(c.in)+'. Choose an earlier date, or tap Edit on the booking to move this guest.':'';
-  $('e-sum').textContent=(isOpen(b)?pl(nights(n),'night')+' in all.':pl(num(o)-num(b.out),'more night')+', '+nights(n)+' in all.')+(S.set.money?' New total: '+money(bill(n).total)+'.':'');
+  const l=$('f-ext').dataset.ids.split(' ').map(byId),b=l[0],o=$('e-out').value,lo=extLow(l);if(!o||o<lo){$('e-sum').textContent='Choose '+fmt(lo)+' or later.';return}
+  const n=l.map(x=>({...x,out:o})),hit=l.map(x=>[x,clash(S.books,x.room,x.in,o,x.id)]).find(q=>q[1]);$('ferr').textContent=hit?rname(hit[0])+' is booked for '+hit[1].guest+' from '+fmt(hit[1].in)+'. Choose an earlier date, or tap Edit on the booking to move this guest.':'';
+  const plain=same(l,x=>x.in+x.out);$('e-sum').textContent=(!plain?'All '+l.length+' rooms until '+fmt(o)+'.':isOpen(b)?pl(nights(n[0]),'night')+' in all.':pl(num(o)-num(b.out),'more night')+', '+nights(n[0])+' in all.')+(S.set.money?' New total'+(l.length>1?' for '+l.length+' rooms':'')+': '+money(n.reduce((a,x)=>a+bill(x).total,0))+'.':'');
 }
 // WhatsApp needs the full international number. A number starting with 0 is taken as Pakistani.
 const waNum=p=>{let d=String(p||'').replace(/\D/g,'');if(d.startsWith('00'))d=d.slice(2);else if(d.startsWith('0'))d='92'+d.slice(1);return d.length>9?d:''};
 // The owner's own message, kept in Settings. A line whose blank has nothing to fill it is left out.
 const BLANKS={name:'Guest name',checkin:'Arrival date',checkout:'Leaving date',nights:'Number of nights',room:'Room',category:'Room category',guests:'Number of guests',rent:'Rent category and rent a night',allied:'Electricity and allied charge a night',renttotal:'Room rent for the whole stay',alliedtotal:'Allied charge for the whole stay',total:'Rent and allied charge together for the whole stay',staffrole:'Supervisor’s post',staffname:'Supervisor’s name',staffphone:'Supervisor’s number'};
 const staff=()=>S.set.staff||[],asks=()=>!!(staff().length&&/\{staff/.test(S.set.wa||''));
+// The rooms a message or slip is about, with their dates and charges put into words.
+function quote(b){
+  const m=mates(b).filter(live),L=m.length&&live(b)?m:[b],q=L.map(bill),one=L.length===1,fd=x=>isOpen(x)?'from '+fmt(x.in):fmt(x.in)+' to '+fmt(x.out),even=same(L,x=>x.in+x.out);
+  const each=(f,tail)=>{const t=L.map((x,i)=>f(x,q[i]));return same(t,x=>x)?t[0]&&t[0]+(one||!/\d/.test(t[0])?'':tail):L.map((x,i)=>t[i]&&rname(x)+' '+t[i]).filter(Boolean).join('; ')},add2=k=>q.reduce((a,l)=>a+l[k],0);
+  return{L,q,one,even,open:L.some(isOpen),perm:L.every(x=>isOpen(x)&&x.stay==='perm'),in:L.map(x=>x.in).sort()[0],out:L.map(x=>x.out).sort().pop(),n:even?q[0].n:'',rooms:even?roomsOf(L):L.map(x=>rname(x)+' ('+fd(x)+')').join(', '),cat:uniq(L.map(x=>room(x.room)?.cat).filter(Boolean)).join(', '),
+    unset:q.some(l=>l.unset),free:L.every(x=>x.gratis==='all'),norent:L.every(x=>x.gratis),rentEach:each((x,l)=>x.gratis?'gratis':l.rate!=null?money(l.rate)+' per night':'',' for each room'),nrEach:each((x,l)=>l.nr&&x.gratis!=='all'?money(l.nr)+' per night':'',' for each room'),rent:add2('rent'),nt:add2('nt')};
+}
 function waFill(b,who=[]){
-  const l=bill(b),o={weekday:'short',day:'numeric',month:'short',year:'numeric'},M=S.set.money,t=tname(b);
-  const v={name:b.guest,checkin:fmt(b.in,o),checkout:b.stay==='perm'&&isOpen(b)?'Permanent stay':isOpen(b)?'Not fixed yet':fmt(b.out,o),nights:isOpen(b)?'':l.n,room:rname(b),category:room(b.room)?.cat,guests:b.count,
-    rent:M?[t,b.gratis?'gratis':l.rate!=null?money(l.rate)+' per night':''].filter(Boolean).join(', '):t,allied:M&&l.nr&&b.gratis!=='all'?money(l.nr)+' per night':'',renttotal:M&&!l.unset&&!b.gratis&&!isOpen(b)?money(l.rent):'',alliedtotal:M&&l.nt&&!isOpen(b)?money(l.nt):'',total:!M||l.unset||isOpen(b)?'':b.gratis==='all'?'Nil, gratis':money(l.rent+l.nt)};
+  const q=quote(b),o={weekday:'short',day:'numeric',month:'short',year:'numeric'},M=S.set.money,t=tname(b);
+  const v={name:b.guest,checkin:fmt(q.in,o),checkout:q.perm?'Permanent stay':q.open?'Not fixed yet':fmt(q.out,o),nights:q.open?'':q.n,room:q.rooms,category:q.cat,guests:b.count,
+    rent:M?[t,q.rentEach].filter(Boolean).join(', '):t,allied:M?q.nrEach:'',renttotal:M&&!q.unset&&!q.norent&&!q.open?money(q.rent):'',alliedtotal:M&&q.nt&&!q.open?money(q.nt):'',total:!M||q.unset||q.open?'':q.free?'Nil, gratis':money(q.rent+q.nt)};
   // A line about the supervisor is written once for each supervisor chosen.
   const fill=(x,v)=>[...x.matchAll(/\{(\w+)\}/g)].some(m=>m[1] in BLANKS&&!v[m[1]])?[]:[x.replace(/\{(\w+)\}/g,(m,k)=>k in BLANKS?String(v[k]).trim():m)];
   return S.set.wa.split('\n').flatMap(x=>/\{staff/.test(x)?who.flatMap(w=>fill(x,{...v,staffrole:w.role,staffname:w.name,staffphone:w.phone})):fill(x,v)).join('\n');
 }
 function waText(b,who){
   if(S.set.wa)return waFill(b,who);
-  const l=bill(b),o={weekday:'short',day:'numeric',month:'short',year:'numeric'},cat=room(b.room)?.cat,T=['Dear '+b.guest+',','','Your room booking'+(S.set.name?' at '+S.set.name:'')+' is confirmed.','','Room: '+rname(b)];
-  if(cat)T.push('Room category: '+cat);T.push('Check-in: '+fmt(b.in,o),'Check-out: '+(isOpen(b)?b.stay==='perm'?'permanent stay':'not fixed yet':fmt(b.out,o)+' ('+pl(l.n,'night')+')'),'Guests: '+b.count);
+  const q=quote(b),o={weekday:'short',day:'numeric',month:'short',year:'numeric'},T=['Dear '+b.guest+',','','Your room booking'+(S.set.name?' at '+S.set.name:'')+' is confirmed.','',(q.one?'Room: ':'Rooms: ')+q.rooms];
+  if(q.cat)T.push('Room category: '+q.cat);T.push('Check-in: '+fmt(q.in,o),'Check-out: '+(q.open?q.perm?'permanent stay':'not fixed yet':fmt(q.out,o)+(q.even?' ('+pl(q.n,'night')+')':'')),'Guests: '+b.count);
   if(S.set.money){
     if(tname(b))T.push('Rent category: '+tname(b));
-    if(b.gratis==='all')T.push('Charges: gratis');else{
-      if(b.gratis)T.push('Room rent: gratis');else if(l.rate!=null)T.push('Room rent: '+money(l.rate)+' per night');
-      if(l.nr)T.push(NIGHTLY+' charges: '+money(l.nr)+' per night');
-      if(!l.unset&&!isOpen(b)&&!b.gratis&&l.nt)T.push('Total room rent: '+money(l.rent),'Total '+NIGHTLY.toLowerCase()+' charges: '+money(l.nt));
-      if(!l.unset&&!isOpen(b))T.push('Total for '+pl(l.n,'night')+': '+money(l.rent+l.nt));
+    if(q.free)T.push('Charges: gratis');else{
+      if(q.rentEach)T.push('Room rent: '+q.rentEach);
+      if(q.nrEach)T.push(NIGHTLY+' charges: '+q.nrEach);
+      if(!q.unset&&!q.open&&!q.norent&&q.nt)T.push('Total room rent: '+money(q.rent),'Total '+NIGHTLY.toLowerCase()+' charges: '+money(q.nt));
+      if(!q.unset&&!q.open)T.push('Total for '+(q.one?'':q.L.length+' rooms'+(q.even?', ':''))+(q.even?pl(q.n,'night'):'')+': '+money(q.rent+q.nt));
       T.push('','Messing and other services are charged separately.');
     }
   }
   return T.join('\n');
 }
 function waForm(id){
-  const b=S.books.find(x=>x.id===id);if(!b)return;draft=null;const n=waNum(b.phone);
-  open(`<div class="box">${head('WhatsApp to '+b.guest)}${S.set.money&&bill(b).unset?'<p class="err">The rent is missing. Tap Edit on the booking and choose the type of guest first.</p>':''}${asks()?`<fieldset><legend>Which supervisor should the guest contact?</legend><div class="pick" style="grid-template-columns:minmax(0,1fr)">${staff().map((w,k)=>[k,w.role+': '+w.name,w.phone]).concat(staff().length>1?[['all',staff().length===2?'Both':'All of them','']]:[]).map(([k,t,n])=>`<label><input type="radio" name="who" id="w-${k}" value="${k}">${esc(t)}${n?`<small>${esc(n)}</small>`:''}</label>`).join('')}</div><p class="mute" style="margin-top:8px">Check the number before you choose. You can change it under Rooms, Settings.</p></fieldset>`:''}<div id="wa-rest" style="display:grid;gap:14px" ${asks()?'hidden':''}><h3>1. Send the message</h3><label>Message<textarea id="wa-text" rows="10">${asks()?'':esc(waText(b))}</textarea></label><p class="mute">${n?'WhatsApp opens a chat with +'+esc(n)+'. You press send there.':'There is no usable phone number on this booking, so WhatsApp will ask you to choose a contact.'}</p><div class="acts"><a id="wa-go" class="main" target="_blank" rel="noopener" data-id="${esc(id)}" data-n="${esc(n)}">Open WhatsApp</a><button data-act="wacopy">Copy message</button></div><h3>2. Send the reservation slip</h3><img id="slip" class="slip" alt="Reservation slip for ${esc(b.guest)}"><p class="mute">${dl?'Come back here after sending the message. Tap Share PDF slip, choose WhatsApp, then choose the guest.':'Press and hold the slip to save or share it.'}</p><p class="err" id="ferr" role="alert"></p>${dl?'<div class="acts"><button class="main" data-act="slip">Share PDF slip</button></div>':''}</div></div>`);waLink();if(!asks())slipNow(id,staff());
+  const b=byId(id);if(!b)return;draft=null;const n=waNum(b.phone);
+  open(`<div class="box">${head('WhatsApp to '+b.guest)}${S.set.money&&quote(b).unset?'<p class="err">The rent is missing. Tap Edit on the booking and choose the type of guest first.</p>':''}${asks()?`<fieldset><legend>Which supervisor should the guest contact?</legend><div class="pick" style="grid-template-columns:minmax(0,1fr)">${staff().map((w,k)=>[k,w.role+': '+w.name,w.phone]).concat(staff().length>1?[['all',staff().length===2?'Both':'All of them','']]:[]).map(([k,t,n])=>`<label><input type="radio" name="who" id="w-${k}" value="${k}">${esc(t)}${n?`<small>${esc(n)}</small>`:''}</label>`).join('')}</div><p class="mute" style="margin-top:8px">Check the number before you choose. You can change it under Rooms, Settings.</p></fieldset>`:''}<div id="wa-rest" style="display:grid;gap:14px" ${asks()?'hidden':''}><h3>1. Send the message</h3><label>Message<textarea id="wa-text" rows="10">${asks()?'':esc(waText(b))}</textarea></label><p class="mute">${n?'WhatsApp opens a chat with +'+esc(n)+'. You press send there.':'There is no usable phone number on this booking, so WhatsApp will ask you to choose a contact.'}</p><div class="acts"><a id="wa-go" class="main" target="_blank" rel="noopener" data-id="${esc(id)}" data-n="${esc(n)}">Open WhatsApp</a><button data-act="wacopy">Copy message</button></div><h3>2. Send the reservation slip</h3><img id="slip" class="slip" alt="Reservation slip for ${esc(b.guest)}"><p class="mute">${dl?'Come back here after sending the message. Tap Share PDF slip, choose WhatsApp, then choose the guest.':'Press and hold the slip to save or share it.'}</p><p class="err" id="ferr" role="alert"></p>${dl?'<div class="acts"><button class="main" data-act="slip">Share PDF slip</button></div>':''}</div></div>`);waLink();if(!asks())slipNow(id,staff());
 }
 // Bookings are never deleted, so their order of entry gives each one a lasting number.
-const resNo=b=>1001+S.books.filter(x=>(x.createdAt||'')<(b.createdAt||'')||((x.createdAt||'')===(b.createdAt||'')&&x.id<b.id)).length;
+const resNo=c=>{const b=c.party&&byId(c.party)||c;return 1001+S.books.filter(x=>!x.party&&((x.createdAt||'')<(b.createdAt||'')||((x.createdAt||'')===(b.createdAt||'')&&x.id<b.id))).length};
 async function slipCanvas(b,who){
   try{await Promise.all(['400','600','700'].map(w=>document.fonts.load(w+' 24px Figtree')))}catch{}
   const W=1654,H=2339,M=110,c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d'),F='Figtree, system-ui, sans-serif',ink='#0c2b35',mute='#4d6871';
-  const l=bill(b),op=isOpen(b),mon=S.set.money,sl=S.set.slip||{},place=sl.name||S.set.name||'our guest rooms',o={weekday:'short',day:'numeric',month:'long',year:'numeric'};
+  const Q=quote(b),many=!Q.one,l=bill(b),op=Q.open,mon=S.set.money,sl=S.set.slip||{},place=sl.name||S.set.name||'our guest rooms',o={weekday:'short',day:'numeric',month:'long',year:'numeric'};
   const wrap=(t,f,max)=>{g.font=f+' '+F;const out=[''];for(let q of String(t).split(/\s+/)){while(g.measureText(q).width>max){let i=q.length;while(i>1&&g.measureText(q.slice(0,i)).width>max)i--;if(out[out.length-1])out.push('');out[out.length-1]=q.slice(0,i);out.push('');q=q.slice(i)}const u=(out[out.length-1]+' '+q).trim();if(out[out.length-1]&&g.measureText(u).width>max)out.push(q);else out[out.length-1]=u}return out};
   const put=(t,x,y,f,col=ink,al='left')=>{g.font=f+' '+F;g.fillStyle=col;g.textAlign=al;g.textBaseline='alphabetic';g.fillText(t,x,y)};
   const bar=(t,y)=>{g.fillStyle='#134e5e';g.fillRect(M,y,W-2*M,58);put(t,W/2,y+40,'700 30px','#fff','center')};
@@ -425,17 +452,22 @@ async function slipCanvas(b,who){
   for(const t of wrap(place,'700 44px',W-2*M)){put(t,W/2,y,'700 44px',ink,'center');y+=54}
   put('ROOM RESERVATION ACKNOWLEDGEMENT',W/2,y+16,'600 32px',mute,'center');y+=56;
   bar('Reservation details',y);y+=106;put('It is our pleasure to welcome you with the following details.',M,y,'400 26px');y+=56;
-  const rate=!mon?'':b.gratis?'Gratis':l.rate==null?'To be confirmed':money(l.rate)+' per night';
-  const A=[['Reservation number',resNo(b)],['Guest name',b.guest],['Number of guests',b.count||1],['Arrival',fmt(b.in,o)],['Departure',op?b.stay==='perm'?'Permanent stay':'Not fixed yet':fmt(b.out,o)],['Number of nights',op?'':l.n]],
-    B=[['Room',rname(b)],['Room category',room(b.room)?.cat],['Type of guest',tname(b)],['Room rent',rate],['Elec and allied',mon&&l.nr&&b.gratis!=='all'?money(l.nr)+' per night':''],['Booked through',b.host]];
+  const rate=!mon?'':many?(Q.rentEach||'To be confirmed').replace(/^gratis$/,'Gratis'):b.gratis?'Gratis':l.rate==null?'To be confirmed':money(l.rate)+' per night';
+  const A=[['Reservation number',resNo(b)],['Guest name',b.guest],['Number of guests',b.count||1],['Arrival',fmt(Q.in,o)],['Departure',op?Q.perm?'Permanent stay':'Not fixed yet':fmt(Q.out,o)],['Number of nights',op?'':Q.n]],
+    B=[[many?'Rooms':'Room',Q.rooms],['Number of rooms',many?Q.L.length:''],['Room category',Q.cat],['Type of guest',tname(b)],['Room rent',rate],['Elec and allied',mon?Q.nrEach:''],['Booked through',b.host]];
   const col=(rows,x,lw,w)=>{let q=y;for(const[k,v]of rows)if(v!==''&&v!=null){put(k,x,q,'400 25px',mute);for(const t of wrap(v,'600 26px',w-lw)){put(t,x+lw,q,'600 26px');q+=35}q+=13}return q};
   y=Math.max(col(A,M,250,700),col(B,M+750,220,W-2*M-750))+18;
   if(mon){
     bar('Charges for the planned stay',y);y+=100;const row=(k,m,v,bold)=>{const f=(bold?'700 ':'400 ')+(bold?'31px':'27px');put(k,M+14,y,f);if(m)put(m,W/2+40,y,'400 25px',mute);put(v,W-M-14,y,f,ink,'right');y+=22;rule(y,bold?3:1.5);y+=46};
-    if(b.gratis==='all')row(b.stay==='perm'?'Permanent guest':'Gratis guest','','No charges',true);
-    else if(op){row('Room rent','',b.gratis?'Gratis':rate);if(l.nr)row(NIGHTLY+' charges','',money(l.nr)+' per night');put('The total depends on the check-out date, which is not fixed yet.',M+14,y,'400 25px',mute);y+=40}
-    else{const x=v=>pl(l.n,'night')+' × '+money(v);row('Room rent',b.gratis||l.unset?'':x(l.rate),b.gratis?'Gratis':l.unset?'To be confirmed':money(l.rent));if(l.nt)row(NIGHTLY+' charges',x(l.nr),money(l.nt));if(!l.unset){row('Total','',money(l.rent+l.nt),true);if(l.paid>0){row('Advance paid','',money(l.paid));row('Balance','',money(l.rent+l.nt-l.paid),true)}}}
-    if(b.gratis!=='all'){put('Messing and other services are charged separately.',M+14,y,'400 25px',mute);y+=40}
+    if(Q.free)row(b.stay==='perm'?'Permanent guest':'Gratis guest','','No charges',true);
+    else if(op){row('Room rent','',rate.length>44?'See above':rate);if(Q.nrEach)row(NIGHTLY+' charges','',Q.nrEach.length>44?'See above':Q.nrEach);put('The total depends on the check-out date, which is not fixed yet.',M+14,y,'400 25px',mute);y+=40}
+    else if(many){
+      const nn=Q.L.length,paid=mates(b).filter(x=>x.status!=='out').reduce((a,x)=>a+bill(x).paid,0),flat=f=>Q.even&&same(Q.q,f),x=v=>nn+' rooms × '+pl(Q.n,'night')+' × '+money(v),per=k=>Q.L.forEach((z,i)=>{const m=Q.q[i],v=k==='rent'?m.rate:m.nr,nil=k==='rent'?z.gratis:z.gratis==='all';row(rname(z)+(k==='rent'?', room rent':', allied charges'),nil||v==null?'':pl(m.n,'night')+' × '+money(v),nil?'Gratis':v==null?'To be confirmed':money(m[k]))});
+      if(Q.norent)row('Room rent','','Gratis');else if(flat(m=>m.rate)&&same(Q.L,z=>z.gratis||''))row('Room rent',Q.unset?'':x(Q.q[0].rate),Q.unset?'To be confirmed':money(Q.rent));else if(nn<6)per('rent');else row('Room rent',nn+' rooms',Q.unset?'To be confirmed':money(Q.rent));
+      if(Q.nt){if(flat(m=>m.nr)&&same(Q.L,z=>z.gratis==='all'))row(NIGHTLY+' charges',x(Q.q[0].nr),money(Q.nt));else row(NIGHTLY+' charges',nn+' rooms',money(Q.nt))}
+      if(!Q.unset){row('Total','',money(Q.rent+Q.nt),true);if(paid>0){row('Advance paid','',money(paid));row('Balance','',money(Q.rent+Q.nt-paid),true)}}
+    }else{const x=v=>pl(l.n,'night')+' × '+money(v);row('Room rent',b.gratis||l.unset?'':x(l.rate),b.gratis?'Gratis':l.unset?'To be confirmed':money(l.rent));if(l.nt)row(NIGHTLY+' charges',x(l.nr),money(l.nt));if(!l.unset){row('Total','',money(l.rent+l.nt),true);if(l.paid>0){row('Advance paid','',money(l.paid));row('Balance','',money(l.rent+l.nt-l.paid),true)}}}
+    if(!Q.free){put('Messing and other services are charged separately.',M+14,y,'400 25px',mute);y+=40}
   }
   const foot=who.length?70+who.length*42:0,terms=(sl.terms||'').split('\n').map(t=>t.trim()).filter(Boolean),bottom=H-90-foot;
   if(terms.length){
@@ -455,23 +487,27 @@ const slipNow=(id,who)=>drawSlip(id,who).catch(e=>{console.error(e);const x=$('f
 const waLink=()=>{const a=$('wa-go');const t=encodeURIComponent($('wa-text').value);if(offline.app){a.removeAttribute('target');a.href='whatsapp://send?'+(a.dataset.n?'phone='+a.dataset.n+'&':'')+'text='+t}else a.href='https://wa.me/'+a.dataset.n+'?text='+t};
 // The final bill. Changes here apply to this guest only, never to the standard rates.
 const leave=b=>{const t=today();return{status:'out',out:t>b.in?t:add(b.in,1),outAt:new Date().toISOString()}};
-function outForm(id){
-  const b=S.books.find(x=>x.id===id),l=bill(b);draft=null;
-  open(`<form id="f-out" data-id="${esc(id)}">${head('Check out '+b.guest)}<p class="mute">You can change the rates for this guest here. Your standard rates stay the same.</p>
-<label>Payment<select id="o-gratis">${[['','Guest pays'],...Object.entries(GR)].map(([k,v])=>`<option value="${k}" ${(b.gratis||'')===k?'selected':''}>${v}</option>`).join('')}</select></label>
-<div class="two rt"><label>Room rent a night<input id="o-rate" type="number" inputmode="decimal" min="0" step="any" value="${esc(l.rate)}"></label><label>${NIGHTLY} a night<input id="o-nightly" type="number" inputmode="decimal" min="0" step="any" value="${esc(l.nr)}"></label></div>
+function outForm(ids){
+  const L=ids.map(byId),b=L[0],q=L.map(bill),many=L.length>1,g=same(L,x=>x.gratis||''),ra=same(q,l=>l.rate),nr=same(q,l=>l.nr),x=(k,ok)=>ok?'':' data-mix="1" placeholder="As booked"';draft=null;
+  const rest=mates(b).filter(z=>!ids.includes(z.id)&&live(z)).length;
+  open(`<form id="f-out" data-ids="${esc(ids.join(' '))}">${head('Check out '+b.guest)}${many||rest?`<p><b>${esc(roomsOf(L))}</b>${rest?'. '+(rest===1?'The guest’s other room stays':'The guest’s '+rest+' other rooms stay')+' as booked.':''}</p>`:''}<p class="mute">You can change the rates for this guest here. Your standard rates stay the same.</p>
+<label>Payment<select id="o-gratis">${[...(g?[]:[['~','As booked for each room']]),['','Guest pays'],...Object.entries(GR)].map(([k,v])=>`<option value="${k}" ${(g?b.gratis||'':'~')===k?'selected':''}>${v}</option>`).join('')}</select></label>
+<div class="two rt"><label>Room rent a night${many?', each room':''}<input id="o-rate" type="number" inputmode="decimal" min="0" step="any" value="${ra?esc(q[0].rate):''}"${x('rate',ra)}></label><label>${NIGHTLY} a night${many?', each room':''}<input id="o-nightly" type="number" inputmode="decimal" min="0" step="any" value="${nr?esc(q[0].nr):''}"${x('nr',nr)}></label></div>
 <div class="bill" id="o-bill"></div><div class="two rt"><label>Paid now<input id="o-pay" type="number" inputmode="decimal" min="0" step="any"></label><label>How<select id="o-how">${PAY.map(k=>`<option>${esc(k)}</option>`).join('')}</select></label></div>
 <p class="err" id="ferr" role="alert"></p><button class="main" id="fsave"></button></form>`);outSum();
 }
 function outCalc(){
-  const b=S.books.find(x=>x.id===$('f-out').dataset.id),v=$('o-rate').value,ch={...leave(b),gratis:$('o-gratis').value,rate:v===''?null:Math.max(0,+v||0),nightly:Math.max(0,+$('o-nightly').value||0)},pay=Math.max(0,Math.round(+$('o-pay').value*100)/100||0);
-  const l=bill({...b,...ch});if(v===''&&!ch.gratis)l.unset=true;return{b,ch,l,pay,left:Math.round((l.due-pay)*100)/100};
+  const ids=$('f-out').dataset.ids.split(' '),R=$('o-rate'),A=$('o-nightly'),g=$('o-gratis').value,pay=Math.max(0,Math.round(+$('o-pay').value*100)/100||0);
+  const q=ids.map(byId).map(b=>{const o=bill(b),keep=R.value===''&&R.dataset.mix,rate=keep?o.rate:R.value===''?null:Math.max(0,+R.value||0),ch={...leave(b),gratis:g==='~'?b.gratis||'':g,rate:rate??null,nightly:A.value===''&&A.dataset.mix?o.nr:Math.max(0,+A.value||0)},l=bill({...b,...ch});if(rate==null&&!ch.gratis)l.unset=true;return{b,ch,l}});
+  // Payments may be written against any of the guest's rooms, so what is left covers all of them.
+  const other=mates(q[0].b).filter(x=>!ids.includes(x.id)).reduce((a,x)=>a+part(x),0),t=f=>q.reduce((a,x)=>a+f(x.l),0);
+  return{q,pay,other,t,stays:mates(q[0].b).some(x=>!ids.includes(x.id)&&live(x)),left:Math.round((t(l=>l.due)+other-pay)*100)/100};
 }
 function outSum(){
-  const{ch,l,left}=outCalc(),li=(t,a,c='')=>`<div class="ln ${c}"><span>${t}</span><b>${esc(money(a))}</b></div>`,n=pl(l.n,'night');
-  $('o-rate').disabled=!!ch.gratis;$('o-nightly').disabled=ch.gratis==='all';
-  $('o-bill').innerHTML=li('Room rent, '+n,l.rent)+li(NIGHTLY+', '+n,l.nt)+(l.ch.length?li('Other charges',ch.gratis==='all'?0:sum(l.ch)):'')+li('Total',l.total,'tot')+(l.paid?li('Already paid',l.paid):'')+li(left<0?'To refund':'Still to pay',Math.abs(left),'tot');
-  $('fsave').textContent=left>0?'Check out with '+money(left)+' unpaid':'Check out';
+  const{q,t,other,left,stays}=outCalc(),li=(t,a,c='')=>`<div class="ln ${c}"><span>${t}</span><b>${esc(money(a))}</b></div>`,n=(q.length>1?q.length+' rooms, ':'')+(same(q,x=>x.l.n)?pl(q[0].l.n,'night'):pl(t(l=>l.n),'room night')),g=$('o-gratis').value,paid=t(l=>l.paid);
+  $('o-rate').disabled=!!g&&g!=='~';$('o-nightly').disabled=g==='all';const ex=t(l=>l.total-l.rent-l.nt);
+  $('o-bill').innerHTML=li('Room rent, '+n,t(l=>l.rent))+li(NIGHTLY+', '+n,t(l=>l.nt))+(q.some(x=>x.l.ch.length)?li('Other charges',ex):'')+li('Total',t(l=>l.total),'tot')+(paid?li('Already paid',paid):'')+(other?li(other>0?stays?'Other rooms, up to their leaving dates':'Owed for the other rooms':'Credit from the other rooms',Math.abs(other)):'')+li((left<0?stays?'Paid in advance':'To refund':'Still to pay')+(stays?', all rooms':''),Math.abs(left),'tot');
+  $('fsave').textContent=stays?'Check out '+roomsOf(q.map(x=>x.b)):left>0?'Check out with '+money(left)+' unpaid':'Check out';
 }
 function ratesForm(){
   draft=null;const T=types();
@@ -479,42 +515,56 @@ function ratesForm(){
 <fieldset><legend><b style="font-size:18px">Types of guest</b></legend><p class="mute">Rename a type here, or clear its box to remove it.</p><div style="display:grid;gap:8px;margin-top:8px">${T.map((t,j)=>`<input id="ty-${j}" aria-label="Type of guest" maxlength="60" value="${esc(t.name)}">`).join('')}<input id="ty-new" aria-label="Add a type of guest" maxlength="60" placeholder="Add another type"></div></fieldset>
 <label>Other charges, one on each line<textarea id="kindlist" rows="6">${esc(kinds().join('\n'))}</textarea></label><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save rates</button></form>`);
 }
-function viewBooking(id,warn){
-  const b=S.books.find(x=>x.id===id);if(!b)return;const t=today(),r=room(b.room);
+// All the rooms of one guest. Buttons here act on every room that is ready for it.
+function viewParty(b,M,warn){
+  const t=today(),L=M.filter(live),bk=L.filter(x=>x.status==='booked'),IN=bk.filter(x=>x.in<=t&&x.out>t),soon=bk.filter(x=>x.in>t),OUT=L.filter(x=>x.status==='in'),late=bk.filter(x=>x.in<=t),rep=L[0]||M[0];
+  const a=(k,v,l,c='')=>l.length?`<button class="${c}" data-act="${k}" ${idA(l)} data-id="${esc(l[0].id)}">${v} ${l.length===1?esc(rname(l[0])):(l.length===L.length?'all ':'')+l.length+' rooms'}</button>`:'',one=(k,v)=>`<button data-act="${k}" data-id="${esc(rep.id)}">${v}</button>`;
+  const kv=[['Reservation number',resNo(b)],['Guests',b.count],['Host',b.host],['Category',uniq(M.map(x=>GROUPS[grp(x)][0])).join(', ')],['Type',uniq(M.map(tname).filter(Boolean)).join(', ')],['Notes',uniq(M.map(x=>x.notes).filter(Boolean)).join('. ')]].filter(x=>x[1]),dirty=IN.filter(x=>room(x.room)?.hk==='dirty');
+  draft=null;open(`<div class="box">${head(b.guest)}<dl>${b.phone?`<dt>Phone</dt><dd><a style="color:var(--link)" href="tel:${esc(b.phone.replace(/[^\d+]/g,''))}">${esc(b.phone)}</a></dd>`:''}${kv.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><div><h3>${pl(M.length,'room')}</h3>${M.map(x=>`<div class="row"><button class="open" data-act="view" data-one="1" data-id="${esc(x.id)}"><b>${esc(rname(x))}</b> ${tag(x)}<small>${[isOpen(x)?'from '+fmt(x.in)+', no check-out date':fmt(x.in)+' to '+fmt(x.out),fN(x)].filter(Boolean).join(', ')}</small></button></div>`).join('')}<p class="mute" style="margin-top:8px">Tap a room to ${S.ro||!L.length?'see its details':'change or check out only that one'}.</p></div>${dirty.length?`<p class="err">${esc(roomsOf(dirty))} still ${dirty.length===1?'needs':'need'} cleaning.</p>`:''}${warn?`<p class="err" role="alert">${esc(warn)}</p>`:''}<div class="acts">${a('in','Check in',IN,'main')}${a('out','Check out',OUT,IN.length?'':'main')}${IN.length?'':a('early','Check in early:',soon)}${a('extend',L.some(isOpen)?'Set check-out date for':'Extend',L)}${L.length?one('wa','Message and PDF slip')+one('addroom','Add another room'):''}${late.length?a('noshow','Did not arrive, cancel',late,'danger'):''}${a('cancel','Cancel',soon,'danger')}</div>${S.set.money?billAll(M):''}</div>`);openId=b.id;openOne=false;
+}
+function viewBooking(id,warn,solo){
+  const b=byId(id);if(!b)return;const M=mates(b);if(M.length>1&&!solo)return viewParty(b,M,warn);const t=today(),r=room(b.room);
   const kv=[['Reservation number',resNo(b)],['Room',rname(b)],['Status',stat(b)],['Checked in',b.status==='in'||b.status==='out'?when(b.inAt):''],['Checked out',b.status==='out'?when(b.outAt):''],['Arrives',fmt(b.in)],['Leaves',isOpen(b)?[SHORT[b.stay]||'Long stay','no check-out date',fN(b)].filter(Boolean).join(', '):fmt(b.out)+' ('+pl(nights(b),'night')+')'],['Guests',b.count],['Host',b.host],['Category',GROUPS[grp(b)][0]],['Type',tname(b)],['Notes',b.notes]].filter(x=>x[1]);
   const a=(k,l,c='')=>`<button class="${c}" data-act="${k}" data-id="${esc(id)}">${l}</button>`;
   let m='';if(b.status==='in')m=a('out','Check out','main');else if(b.status==='booked'&&b.out>t)m=b.in<=t?a('in','Check in','main'):a('early','Check in early');
   const past=b.status==='booked'&&b.out<=t?'These dates have passed and the guest was never checked in.':b.status==='booked'&&b.in>t?'The Check in button appears on '+fmt(b.in)+'.':'';
   draft=null;
-  open(`<div class="box">${head(b.guest)}<dl>${b.phone?`<dt>Phone</dt><dd><a style="color:var(--link)" href="tel:${esc(b.phone.replace(/[^\d+]/g,''))}">${esc(b.phone)}</a></dd>`:''}${kv.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${m&&b.status==='booked'&&r?.hk==='dirty'?'<p class="err">This room still needs cleaning.</p>':''}${past?`<p class="mute w">${past}</p>`:''}${warn?`<p class="err" role="alert">${esc(warn)}</p>`:''}<div class="acts">${m}${live(b)?a('extend',isOpen(b)?'Set check-out date':'Extend stay')+a('wa','Message and PDF slip'):''}${a('edit','Edit')}${b.status==='booked'?b.in<=t?a('noshow','Did not arrive, cancel','danger'):a('cancel','Cancel booking','danger'):b.status==='cancelled'?a('restore','Restore booking'):b.status==='in'?a('uncheck','Undo check-in'):a('reopen','Undo check-out')}</div>${S.set.money?billHtml(b):''}</div>`);openId=id;
+  open(`<div class="box">${head(M.length>1?b.guest+', '+rname(b):b.guest)}${M.length>1?`<p><button data-act="view" data-id="${esc(id)}">Back to all ${M.length} rooms</button></p>`:''}<dl>${b.phone?`<dt>Phone</dt><dd><a style="color:var(--link)" href="tel:${esc(b.phone.replace(/[^\d+]/g,''))}">${esc(b.phone)}</a></dd>`:''}${kv.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${m&&b.status==='booked'&&r?.hk==='dirty'?'<p class="err">This room still needs cleaning.</p>':''}${past?`<p class="mute w">${past}</p>`:''}${warn?`<p class="err" role="alert">${esc(warn)}</p>`:''}<div class="acts">${m}${live(b)?a('extend',isOpen(b)?'Set check-out date':'Extend stay')+(M.length>1?'':a('wa','Message and PDF slip')+a('addroom','Add another room')):''}${a('edit','Edit')}${b.status==='booked'?b.in<=t?a('noshow','Did not arrive, cancel','danger'):a('cancel','Cancel booking','danger'):b.status==='cancelled'?a('restore','Restore booking'):b.status==='in'?a('uncheck','Undo check-in'):a('reopen','Undo check-out')}</div>${S.set.money&&M.length<2?billHtml(b):''}</div>`);openId=id;openOne=!!solo;
 }
 function bookingForm(d){
-  const t=today();d={guest:'',phone:'',in:t,out:add(t,1),count:1,room:'',host:'',notes:'',type:'',gratis:'',rate:'',...d};d.rate??='';d.nightly??=S.rt.nightly??0;d.group=grp(d);draft={...d};
-  open(`<form id="f-book" novalidate>${head(d.id?'Edit booking':'New booking')}
-<label>Guest name<input id="b-guest" autocomplete="off" maxlength="120" value="${esc(d.guest)}"></label>
-<div class="two"><label>Phone<input id="b-phone" type="tel" autocomplete="off" maxlength="40" value="${esc(d.phone)}"></label><label>Guests<input id="b-count" type="number" inputmode="numeric" min="1" max="50" value="${esc(d.count)}"></label>
-<label>Arrives<input id="b-in" type="date" value="${esc(d.in)}"></label><label id="outbox" ${d.out===FAR?'hidden':''}>Leaves<input id="b-out" type="date" value="${d.out===FAR?'':esc(d.out)}"></label></div><label>Guest category<select id="b-group">${Object.entries(GROUPS).map(([k,v])=>`<option value="${k}" ${d.group===k?'selected':''}>${v[0]}${k==='perm'?', no charges':''}</option>`).join('')}</select></label><label id="staybox" ${d.group==='long'?'':'hidden'}>Check-out date<select id="b-stay"><option value="long" ${d.out===FAR?'selected':''}>Not known yet</option><option value="" ${d.out===FAR?'':'selected'}>Known</option></select></label>
+  const t=today();d={guest:'',phone:'',in:t,out:add(t,1),count:1,room:'',host:'',notes:'',type:'',gratis:'',rate:'',...d};d.rate??='';d.nightly??=S.rt.nightly??0;d.group=grp(d);d.rooms=d.id?null:d.rooms||(d.room?[d.room]:[]);draft={...d};const more=d.party&&!d.id,al=d.id?mates(d).filter(live):[],hid=more?'hidden':'';
+  open(`<form id="f-book" novalidate>${head(d.id?'Edit booking':more?'Add a room':'New booking')}${more?`<p>For ${esc(d.guest)}, on the same booking. The message, slip and bill will cover all the rooms.</p>`:''}${al.length>1?`<p><b>${esc(rname(d))}</b></p><label class="ck"><input type="checkbox" id="b-all" checked>Make the same changes to all ${al.length} rooms of this guest</label>`:''}
+<label ${hid}>Guest name<input id="b-guest" autocomplete="off" maxlength="120" value="${esc(d.guest)}"></label>
+<div class="two"><label ${hid}>Phone<input id="b-phone" type="tel" autocomplete="off" maxlength="40" value="${esc(d.phone)}"></label><label ${hid}>Guests<input id="b-count" type="number" inputmode="numeric" min="1" max="50" value="${esc(d.count)}"></label>
+<label>Arrives<input id="b-in" type="date" value="${esc(d.in)}"></label><label id="outbox" ${d.out===FAR?'hidden':''}>Leaves<input id="b-out" type="date" value="${d.out===FAR?'':esc(d.out)}"></label></div><label ${hid}>Guest category<select id="b-group">${Object.entries(GROUPS).map(([k,v])=>`<option value="${k}" ${d.group===k?'selected':''}>${v[0]}${k==='perm'?', no charges':''}</option>`).join('')}</select></label><label id="staybox" ${d.group==='long'?'':'hidden'}>Check-out date<select id="b-stay"><option value="long" ${d.out===FAR?'selected':''}>Not known yet</option><option value="" ${d.out===FAR?'':'selected'}>Known</option></select></label>
 <label>Type of guest, sets the rent<select id="b-type"><option value="">Choose</option>${types().concat(d.type&&!types().some(t=>t.id===d.type)?[{id:d.type,name:d.typeName||'Removed type'}]:[]).map(t=>`<option value="${esc(t.id)}" ${d.type===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
 <fieldset><legend id="b-free"></legend><div class="pick" id="b-rooms"></div></fieldset>
-<label>Host or who asked for it<input id="b-host" autocomplete="off" maxlength="120" value="${esc(d.host)}"></label>
-${S.set.money?`<div class="two"><label>Payment<select id="b-gratis" ${d.stay==='perm'&&d.out===FAR?'disabled':''}>${[['','Guest pays'],...Object.entries(GR)].map(([k,v])=>`<option value="${k}" ${d.gratis===k?'selected':''}>${v}</option>`).join('')}</select></label><label>Room rent a night<input id="b-rate" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.rate)}"></label></div><label>${NIGHTLY} a night<input id="b-nightly" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.nightly)}"></label><p class="mute" id="b-sum"></p>`:''}
+<label ${hid}>Host or who asked for it<input id="b-host" autocomplete="off" maxlength="120" value="${esc(d.host)}"></label>
+${S.set.money?`<div class="two"><label>Payment<select id="b-gratis" ${d.stay==='perm'&&d.out===FAR?'disabled':''}>${[['','Guest pays'],...Object.entries(GR)].map(([k,v])=>`<option value="${k}" ${d.gratis===k?'selected':''}>${v}</option>`).join('')}</select></label><label>Room rent a night${d.id?'':', each room'}<input id="b-rate" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.rate)}"></label></div><label>${NIGHTLY} a night${d.id?'':', each room'}<input id="b-nightly" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.nightly)}"></label><p class="mute" id="b-sum"></p>`:''}
 <label>Notes<textarea id="b-notes" rows="2" maxlength="2000">${esc(d.notes)}</textarea></label>
 <p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save booking</button></form>`);
   picks();
 }
 function picks(){
   const d=draft,ok=d.in&&d.out&&d.out>d.in;let n=0;
-  const h=grouped(r=>{if(r.closed&&r.id!==d.room)return'';const c=ok&&clash(S.books,r.id,d.in,d.out,d.id);if(ok&&!c)n++;if(c&&d.room===r.id){d.room='';$('ferr').textContent=r.name+' is taken for these dates. Choose another room.'}const small=r.sleeps&&+d.count>r.sleeps;
-    return`<label><input type="radio" name="room" id="r-${esc(r.id)}" value="${esc(r.id)}" ${d.room===r.id?'checked':''} ${!ok||c?'disabled':''}>${esc(r.name)}<small>${c?'Taken':small?'Only sleeps '+esc(r.sleeps):r.sleeps?'Sleeps '+esc(r.sleeps):'Free'}</small></label>`},k=>`<h3>${esc(k)}</h3>`);
-  $('b-free').textContent=ok?(n?pl(n,'room')+' free '+(d.out===FAR?'from '+fmt(d.in)+' with no end date':'for '+pl(num(d.out)-num(d.in),'night')):'No rooms are free for these dates'):'Choose dates to see free rooms';
+  const h=grouped(r=>{if(r.closed&&r.id!==d.room&&!d.rooms?.includes(r.id))return'';const c=ok&&clash(S.books,r.id,d.in,d.out,d.id);if(ok&&!c)n++;const on=d.rooms?d.rooms.includes(r.id):d.room===r.id;if(c&&on){if(d.rooms)d.rooms=d.rooms.filter(x=>x!==r.id);else d.room='';$('ferr').textContent=r.name+' is taken for these dates. Choose another room.'}const small=r.sleeps&&+d.count>r.sleeps&&!(d.rooms?.length>1);
+    return`<label><input type="${d.rooms?'checkbox':'radio'}" name="room" id="r-${esc(r.id)}" value="${esc(r.id)}" ${on&&!c?'checked':''} ${!ok||c?'disabled':''}>${esc(r.name)}<small>${c?'Taken':small?'Only sleeps '+esc(r.sleeps):r.sleeps?'Sleeps '+esc(r.sleeps):'Free'}</small></label>`},k=>`<h3>${esc(k)}</h3>`);
+  $('b-free').textContent=(d.rooms&&ok&&n>1?'Choose one or more rooms. ':'')+(ok?(n?pl(n,'room')+' free '+(d.out===FAR?'from '+fmt(d.in)+' with no end date':'for '+pl(num(d.out)-num(d.in),'night')):'No rooms are free for these dates'):'Choose dates to see free rooms');
   $('b-rooms').innerHTML=h;price();
 }
 function price(){
-  const f=$('b-rate');if(!f)return;const d=draft;
-  if(!d.own){d.rate=rateFor(d.room,d.type)??'';f.value=d.rate}
+  const f=$('b-rate');if(!f)return;const d=draft,rs=d.rooms?d.rooms.length?d.rooms:['']:[d.room],each=rs.map(x=>d.own?d.rate:rateFor(x,d.type)??''),k=rs.length;d.mix=k>1&&!same(each,x=>x);
+  if(!d.own){d.rate=d.mix?'':each[0];f.value=d.rate}f.placeholder=d.mix?'Set by room':'';if(k>1)return priceMany(each);
   f.disabled=!!d.gratis;const op=d.out===FAR,n=op?1:d.out>d.in?num(d.out)-num(d.in):0;
   $('b-nightly').disabled=d.gratis==='all';const nt=d.gratis==='all'?0:(+d.nightly||0)*n,al=nt?' '+NIGHTLY+': '+money(nt)+(op?' a night':'')+'.':'';
   $('b-sum').textContent=(d.gratis==='all'?'Nothing will be charged.':d.gratis?'No room rent will be charged.':d.rate!==''&&op?money(d.rate)+' room rent for each night.':d.rate!==''&&n?pl(n,'night')+' at '+money(d.rate)+' is '+money(d.rate*n)+' room rent.':d.room&&d.type?'No rate is set for this room and type of guest. You can type one here, or fill it in later under Rooms, Rates.':'Choose the type of guest and the room to fill in the rent.')+al+(d.rate!==''&&!d.gratis&&nt&&!op?' Total: '+money(d.rate*n+nt)+'.':'');
+}
+// The cost shown while several rooms are chosen.
+const rateIn=(d,x)=>d.own?d.rate:rateFor(x,d.type)??'';
+function priceMany(each){
+  const d=draft,k=each.length,op=d.out===FAR,n=op?1:d.out>d.in?num(d.out)-num(d.in):0,no=!d.gratis&&each.some(x=>x===''),rent=d.gratis?0:each.reduce((a,x)=>a+(+x||0),0)*n,nt=d.gratis==='all'?0:(+d.nightly||0)*n*k,per=op?' for each night':' for '+pl(n,'night');
+  $('b-rate').disabled=!!d.gratis;$('b-nightly').disabled=d.gratis==='all';
+  $('b-sum').textContent=k+' rooms: '+roomsOf(d.rooms.map(x=>({room:x})))+'. '+(d.gratis==='all'?'Nothing will be charged.':no?'Choose the type of guest to fill in the rent.':[d.gratis?'No room rent':'Room rent '+money(rent),nt?NIGHTLY+' '+money(nt):''].filter(Boolean).join(', ')+per+'. Total: '+money(rent+nt)+'.');
 }
 D.addEventListener('input',e=>{
   if(e.target.id.startsWith('o-'))return outSum();
@@ -523,6 +573,7 @@ D.addEventListener('input',e=>{
   if(e.target.id==='p-m')return void drawPic(e.target.value).catch(x=>$('ferr').textContent=why(x));
   if(e.target.name==='who'){const k=e.target.value,b=S.books.find(x=>x.id===$('wa-go').dataset.id);const who=k==='all'?staff():[staff()[k]];$('wa-text').value=waText(b,who);slipNow(b.id,who);$('wa-rest').hidden=false;return waLink()}
   if(!draft)return;const k=e.target.id;
+  if(e.target.name==='room'&&draft.rooms){draft.rooms=[...D.querySelectorAll('[name=room]:checked')].map(x=>x.value);$('ferr').textContent='';price();return}
   if(e.target.name==='room'){const c=room(draft.room)?.cat;draft.room=e.target.value;if(c!==room(draft.room).cat)draft.own=false;price();return}
   if(!k.startsWith('b-'))return;draft[k.slice(2)]=e.target.value;
   if(k==='b-rate')draft.own=draft.rate!=='';
@@ -570,17 +621,31 @@ document.addEventListener('change',async e=>{
 function settingsForm(){
   draft=null;open(`<form id="f-set">${head('Settings')}<fieldset><legend>Logo</legend><div class="lg" id="lg">${logoBox()}</div><p class="mute">Shown at the top of the app and on the PDF slip. It is kept only on this phone and in your backup file.</p><input type="file" id="lg-file" accept="image/*" aria-label="Logo picture" hidden></fieldset><label>Name of your guest house<input id="s-name" maxlength="60" value="${esc(S.set.name)}"></label><label class="ck"><input type="checkbox" id="s-money" ${S.set.money?'checked':''}>Guests pay for their stay</label><label>Currency<input id="s-cur" maxlength="6" placeholder="Rs, $, €" value="${esc(S.set.currency)}"></label><fieldset><legend>Supervisors shown to guests</legend><p class="mute">Clear a name to remove that person.</p>${[...staff(),{}].map((w,k)=>`<div class="sf"><input id="sf-r-${k}" aria-label="Post" maxlength="60" placeholder="${w.name?'Post':'Add another: post'}" value="${esc(w.role)}"><input id="sf-n-${k}" aria-label="Name" maxlength="60" placeholder="Name" value="${esc(w.name)}"><input id="sf-p-${k}" aria-label="Phone" type="tel" maxlength="40" placeholder="Phone" value="${esc(w.phone)}"></div>`).join('')}</fieldset><label>WhatsApp confirmation message<textarea id="s-wa" rows="14" maxlength="5000">${esc(S.set.wa)}</textarea></label><p class="mute">The app fills in these blanks for each guest: ${Object.entries(BLANKS).map(([k,v])=>'<b>{'+k+'}</b> '+v.toLowerCase()).join(', ')}. Leave the message empty to use a short standard one.</p><label>Name at the top of the PDF slip<input id="s-slip" maxlength="120" value="${esc(S.set.slip?.name)}"></label><label>Terms and conditions on the PDF slip, one on each line<textarea id="s-terms" rows="10" maxlength="6000">${esc(S.set.slip?.terms)}</textarea></label><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save settings</button></form>`);
 }
+// Saves one booking for each chosen room, tied together. If one room fails, none are kept.
+async function newBookings(d,g){
+  const at=new Date().toISOString(),ids=d.ids??={},perm=d.out===FAR&&d.stay==='perm',num0=x=>Math.max(0,+x||0),L=S.rooms.filter(r=>d.rooms.includes(r.id));let root=d.party||'';
+  if(S.set.money&&!d.type&&!perm)throw say('Choose the type of guest.');
+  const B=L.map(r=>{const rt=rateIn(d,r.id),b={status:d.out<=today()?'out':'booked',createdAt:at,id:ids[r.id]??=newId(),guest:g,phone:d.phone.trim(),in:d.in,out:d.out,stay:d.out===FAR?d.stay||'long':'',group:grp(d),count:Math.max(1,parseInt(d.count)||1),room:r.id,roomName:r.name||'',host:d.host.trim(),notes:d.notes.trim(),type:d.type,typeName:types().find(t=>t.id===d.type)?.name||d.typeName||'',gratis:perm?'all':d.gratis||'',rate:rt===''||rt==null?null:num0(rt),sample:false};
+    if(S.set.money)b.nightly=num0(d.nightly);if(root)b.party=root;else root=b.id;return b});
+  for(const b of B){const c=live(b)&&clash(S.books,b.room,b.in,b.out,b.id);if(c)throw say(rname(b)+' is already booked for '+c.guest+' on these dates.')}
+  const done=[];try{for(const b of B){await saveBooking(b);done.push(b.id)}}catch(e){for(const i of done)try{await db.doc('bookings/'+i).delete()}catch{}throw e}
+  close();toast('Saved. '+roomsOf(B)+' for '+g,B[0].status==='out'?null:()=>waForm(B[0].id),'WhatsApp guest');
+}
 const submit={
   async 'f-start'(){const n=Math.min(60,Math.max(1,+$('howmany').value||1));for(let i=1;i<=n;i++)await db.doc('rooms/'+newId()).set({name:'Room '+i,order:i,hk:'clean'});toast(pl(n,'room')+' created')},
   async 'f-book'(){
-    const d=draft,g=d.guest.trim();if(!g)throw say('Enter the guest’s name.');if(!d.in||!d.out||d.out<=d.in)throw say('The leaving date must be after the arrival date.');if(!d.room)throw say('Choose a room.');
-    const old=S.books.find(b=>b.id===d.id),b={...(old||{status:d.out<=today()?'out':'booked',createdAt:new Date().toISOString()}),id:d.id||(d.id=newId()),guest:g,phone:d.phone.trim(),in:d.in,out:d.out,stay:d.out===FAR?d.stay||'long':'',group:grp(d),count:Math.max(1,parseInt(d.count)||1),room:d.room,roomName:room(d.room)?.name||'',host:d.host.trim(),notes:d.notes.trim(),type:d.type,typeName:types().find(t=>t.id===d.type)?.name||d.typeName||'',gratis:d.out===FAR&&d.stay==='perm'?'all':d.gratis||'',rate:d.rate===''||d.rate==null?null:Math.max(0,+d.rate||0)};
+    const d=draft,g=d.guest.trim();if(!g)throw say('Enter the guest’s name.');if(!d.in||!d.out||d.out<=d.in)throw say('The leaving date must be after the arrival date.');if(d.rooms?!d.rooms.length:!d.room)throw say('Choose a room.');if(d.rooms)return newBookings(d,g);
+    const old=S.books.find(b=>b.id===d.id),b={...(old||{status:d.out<=today()?'out':'booked',createdAt:new Date().toISOString()}),id:d.id,guest:g,phone:d.phone.trim(),in:d.in,out:d.out,stay:d.out===FAR?d.stay||'long':'',group:grp(d),count:Math.max(1,parseInt(d.count)||1),room:d.room,roomName:room(d.room)?.name||'',host:d.host.trim(),notes:d.notes.trim(),type:d.type,typeName:types().find(t=>t.id===d.type)?.name||d.typeName||'',gratis:d.out===FAR&&d.stay==='perm'?'all':d.gratis||'',rate:d.rate===''||d.rate==null?null:Math.max(0,+d.rate||0)};
     if(S.set.money)b.nightly=Math.max(0,+d.nightly||0);
     if(S.set.money&&!b.type&&b.stay!=='perm')throw say('Choose the type of guest.');
     if(old?.status==='in'&&old.room!==b.room){const o=S.books.find(x=>x.room===b.room&&x.status==='in');if(o)throw say(o.guest+' is still in that room.')}
-    b.sample=false;await saveBooking(b);
+    b.sample=false;
+    // The guest's other rooms take each change, where they had the same value before.
+    const v=x=>x??'',all=$('b-all')?.checked,O=old?mates(old).filter(x=>x.id!==b.id&&live(x)).map(x=>{const o={...x};for(const k of all?['guest','phone','count','host','in','out','stay','group','notes','type','typeName','gratis','rate','nightly']:['guest','phone','count','host'])if(k in b&&v(b[k])!==v(old[k])&&v(x[k])===v(old[k]))o[k]=b[k];return o}).filter(o=>JSON.stringify(body(o))!==JSON.stringify(body(byId(o.id)))):[];
+    for(const o of O){const c=clash(S.books,o.room,o.in,o.out,o.id);if(c)throw say(rname(o)+' is already booked for '+c.guest+' on these dates. To change only '+rname(b)+', clear the tick at the top.')}
+    await saveBooking(b);for(const o of O)await saveBooking(o);
     if(old?.status==='in'&&old.room!==b.room&&room(old.room))await db.doc('rooms/'+old.room).update({hk:'dirty'});
-    close();toast('Saved. '+rname(b)+' for '+g,old||b.status==='out'?null:()=>waForm(b.id),'WhatsApp guest')},
+    close();toast('Saved. '+roomsOf(O.length?[b,...O]:[b])+' for '+g)},
   async 'f-room'(f){
     const id=f.dataset.id,n=$('m-name').value.trim();if(!n)throw say('Enter a room name.');if(S.rooms.some(r=>r.id!==id&&r.name.toLowerCase()===n.toLowerCase()))throw say('Another room already has that name.');
     const o={...(room(id)||{order:Math.max(0,...S.rooms.map(r=>r.order||0))+1}),name:n,cat:$('m-cat').value.trim(),beds:$('m-beds').value.trim(),sleeps:+$('m-sleeps').value||null,note:$('m-note').value.trim(),hk:$('m-dirty').checked?'dirty':'clean',closed:$('m-closed').checked};delete o.sample;
@@ -590,12 +655,13 @@ const submit={
     const x={kind:f.querySelector('[name=kind]:checked').value,amount,date,note:$('l-note').value.trim(),at:new Date().toISOString()};if(me)x.by=me;
     await db.doc('bookings/'+id).update({[f.dataset.list]:{[newId()]:x}});await wait(50);viewBooking(id)},
   async 'f-ext'(f){
-    const b=S.books.find(x=>x.id===f.dataset.id),o=$('e-out').value;if(!o||o<extMin(b))throw say('Choose '+fmt(extMin(b))+' or later.');
-    await saveBooking({...b,out:o,stay:''});close();toast((isOpen(b)?'Check-out set for ':'Extended to ')+fmt(o),()=>saveBooking({...b,stay:b.stay||''}))},
+    const l=f.dataset.ids.split(' ').map(byId),o=$('e-out').value,lo=extLow(l);if(!o||o<lo)throw say('Choose '+fmt(lo)+' or later.');
+    for(const b of l){const c=clash(S.books,b.room,b.in,o,b.id);if(c)throw say(rname(b)+' is already booked for '+c.guest+' from '+fmt(c.in)+'.')}
+    for(const b of l)await saveBooking({...b,out:o,stay:''});close();toast((l.some(isOpen)?'Check-out set for ':'Extended to ')+fmt(o),async()=>{for(const b of l)await saveBooking({...b,stay:b.stay||''})})},
   async 'f-out'(){
-    const{b,ch,l,pay}=outCalc();if(l.unset)throw say('Enter the room rent, or 0 if there is none.');
-    let undoPay;if(pay){const k=newId(),x={kind:$('o-how').value,amount:pay,date:today(),note:'',at:new Date().toISOString()};if(me)x.by=me;ch.pays={[k]:x};undoPay={pays:{[k]:{void:true}}}}
-    await setStatus(b.id,ch,b.guest+' checked out. '+rname(b)+' needs cleaning',true,undoPay)},
+    const{q,pay}=outCalc(),L=q.map(x=>x.b),b=L[0];if(q.some(x=>x.l.unset))throw say('Enter the room rent, or 0 if there is none.');
+    let undoPay;if(pay){const k=newId(),x={kind:$('o-how').value,amount:pay,date:today(),note:'',at:new Date().toISOString()};if(me)x.by=me;q[0].ch.pays={[k]:x};undoPay={pays:{[k]:{void:true}}}}
+    await setStatus(L.map(x=>x.id),x=>q.find(z=>z.b.id===x.id).ch,b.guest+' checked out. '+roomsOf(L)+(L.length>1?' need':' needs')+' cleaning',true,undoPay)},
   async 'f-rates'(){
     const T=types(),rates=JSON.parse(JSON.stringify(S.rt.rates||{}));
     cats().forEach((c,i)=>{const o=rates[c||'-']||={};T.forEach((t,j)=>{const v=$('rt-'+i+'-'+j).value;if(v==='')delete o[t.id];else o[t.id]=Math.max(0,+v||0)})});
@@ -611,10 +677,11 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();const f=e.target,b=f.querySelector('.main'),er=f.querySelector('#ferr');if(b.disabled||S.ro)return;b.disabled=true;if(er)er.textContent='';
   try{await submit[f.id](f)}catch(x){if(!x.say)console.error(x);er?er.textContent=why(x):toast(why(x))}finally{b.disabled=false}
 });
-async function setStatus(id,ch,msg,clean,undoCh){
-  const b=S.books.find(x=>x.id===id);if(!b)return;const old={...b,rate:b.rate??null,nightly:b.nightly??null,gratis:b.gratis||'',noshow:!!b.noshow,stay:b.stay||''},r=room(b.room),hk=r?.hk||'clean';
-  await db.doc('bookings/'+id).update(ch);if(clean&&r)await db.doc('rooms/'+r.id).update({hk:'dirty'});
-  close();toast(msg,async()=>{await saveBooking(old);if(undoCh)await db.doc('bookings/'+id).update(undoCh);if(clean&&r)await db.doc('rooms/'+r.id).update({hk})});
+// Changes one room, or several together. Undo puts every one of them back.
+async function setStatus(ids,ch,msg,clean,undoCh){
+  const L=[ids].flat().map(byId).filter(Boolean).map(b=>({b,old:{...b,rate:b.rate??null,nightly:b.nightly??null,gratis:b.gratis||'',noshow:!!b.noshow,stay:b.stay||''},r:room(b.room),hk:room(b.room)?.hk||'clean'}));if(!L.length)return;
+  for(const{b,r}of L){await db.doc('bookings/'+b.id).update(typeof ch==='function'?ch(b):ch);if(clean&&r)await db.doc('rooms/'+r.id).update({hk:'dirty'})}
+  close();toast(msg,async()=>{for(const{old,r,hk}of L){await saveBooking(old);if(clean&&r)await db.doc('rooms/'+r.id).update({hk})}if(undoCh)await db.doc('bookings/'+L[0].b.id).update(undoCh)});
 }
 // Summary. A night counts on the day it begins, once the guest has checked in. Rent and allied charges are earned night by night, other charges on their own date.
 const PIEG={sc:'#3d7fe8',long:'#d9731a',routine:'#0f9488',vip:'#a06ad8',perm:'#7d6d53',transit:'#e0588f'},PIER=['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#8b979b'];
@@ -627,20 +694,20 @@ function stay(b){
 }
 function summary(k,s){
   const e=pMove(k,s,1),t=today(),yr=k==='year',n=yr?12:num(e)-num(s),B=[...Array(n)].map((_,i)=>({d:yr?addM(s,i):add(s,i),nights:0,rev:0})),at=d=>B[yr?+d.slice(5,7)-1:num(d)-num(s)];
-  const o={k,s,e,B,guests:0,stays:0,nights:0,rev:0,got:0,cat:{},room:{},type:{},src:{},ahead:{n:0,nights:0,rev:0},unset:0},inc=(m,q,v)=>{if(v)m[q]=(m[q]||0)+v},inP=d=>d>=s&&d<e;
+  const o={k,s,e,B,guests:0,stays:0,nights:0,rev:0,got:0,cat:{},room:{},type:{},src:{},ahead:{n:0,nights:0,rev:0},unset:0},seen=new Set(),wait2=new Set(),bare=new Set(),inc=(m,q,v)=>{if(v)m[q]=(m[q]||0)+v},inP=d=>d>=s&&d<e;
   for(const b of S.books){
     const l=bill(b),v=stay(b),rent=b.gratis?0:+l.rate||0,al=b.gratis==='all'?0:+l.nr||0,ty=tname(b)||'Not given';
     if(v&&!v.none){
       const a=v.a>s?v.a:s,z=v.z<e?v.z:e,c=Math.max(0,num(z)-num(a));
-      if(c){o.stays++;o.guests+=Math.max(1,+b.count||1);if(l.unset)o.unset++;o.nights+=c;inc(o.cat,grp(b),c);inc(o.room,rname(b),c);
+      if(c){if(!seen.has(key(b))){seen.add(key(b));o.stays++;o.guests+=Math.max(1,+b.count||1)}if(l.unset)bare.add(key(b));o.nights+=c;inc(o.cat,grp(b),c);inc(o.room,rname(b),c);
         for(let d=a;d<z;d=add(d,1)){const q=at(d);q.nights++;q.rev+=rent+al}
         o.rev+=(rent+al)*c;inc(o.src,'Room rent',rent*c);inc(o.src,NIGHTLY,al*c);inc(o.type,ty,(rent+al)*c)}
     }
-    if(v){const from=v.none?(b.in>t?b.in:t):v.z,a=from>s?from:s,z=v.p<e?v.p:e,c=num(z)-num(a);if(c>0){o.ahead.nights+=c;o.ahead.rev+=(rent+al)*c;if(v.none)o.ahead.n++}}
+    if(v){const from=v.none?(b.in>t?b.in:t):v.z,a=from>s?from:s,z=v.p<e?v.p:e,c=num(z)-num(a);if(c>0){o.ahead.nights+=c;o.ahead.rev+=(rent+al)*c;if(v.none)wait2.add(key(b))}}
     if(b.gratis!=='all')for(const c of l.ch)if(inP(c.date)){const m=+c.amount||0;at(c.date).rev+=m;o.rev+=m;inc(o.src,c.kind||'Other',m);inc(o.type,ty,m)}
     for(const p of l.py)if(inP(p.date))o.got+=+p.amount||0;
   }
-  const last=t<add(e,-1)?t:add(e,-1),days=num(last)-num(s)+1;o.full=S.rooms.length&&days>0?Math.min(100,Math.round(o.nights/(S.rooms.length*days)*100)):null;
+  o.unset=bare.size;o.ahead.n=wait2.size;const last=t<add(e,-1)?t:add(e,-1),days=num(last)-num(s)+1;o.full=S.rooms.length&&days>0?Math.min(100,Math.round(o.nights/(S.rooms.length*days)*100)):null;
   o.cats=Object.keys(PIEG).filter(g=>o.cat[g]).map(g=>({t:GROUPS[g][0],v:o.cat[g],c:PIEG[g]}));
   // Rent, allied and the first three other charges keep their own color. The rest go together.
   const ks=['Room rent',NIGHTLY,...kinds().filter(x=>x!=='Other').slice(0,3)];o.srcs=ks.map((x,i)=>({t:x===NIGHTLY?'Elec and allied':x,v:o.src[x]||0,c:PIER[i]}));
@@ -722,21 +789,21 @@ const act={
   bkload:async()=>{if(!got)throw say('Choose the file first.');const had=S.rooms.length;await offline.restore(got);close();toast(pl(got.bookings,'booking')+' and '+pl(got.rooms,'room')+' brought in',had?()=>offline.undo():null)},
   sumk:x=>{const q=S.sum,t=today(),e=pMove(q.k,q.d,1),d=t>=q.d&&t<e?t:q.d;S.sum={k:x.k,d:pStart(x.k,d)};vSum()},sumgo:x=>{S.sum.d=pMove(S.sum.k,S.sum.d,+x.by);vSum()},sumshare:sumShare,
   close,new:x=>{if(!S.rooms.length)return roomForm();bookingForm(x.day?{room:x.room,in:x.day,out:add(x.day,1)}:{})},
-  view:x=>viewBooking(x.id),edit:x=>bookingForm({...S.books.find(b=>b.id===x.id),own:true}),room:x=>roomForm(x.id),settings:settingsForm,rates:ratesForm,line:x=>lineForm(x.id,x.list),
+  view:x=>viewBooking(x.id,'',!!x.one),addroom:x=>{const b=byId(x.id),t=today();bookingForm({guest:b.guest,phone:b.phone,count:b.count,host:b.host,notes:b.notes,type:b.type,typeName:b.typeName,gratis:b.gratis||'',rate:b.rate,own:b.rate!=null,nightly:b.nightly,group:b.group,stay:b.stay,party:key(b),in:b.in>t?b.in:t,out:b.out>t?b.out:add(t,1)})},edit:x=>bookingForm({...S.books.find(b=>b.id===x.id),own:true}),room:x=>roomForm(x.id),settings:settingsForm,rates:ratesForm,line:x=>lineForm(x.id,x.list),
   void:async(x,el)=>{if(!el.dataset.sure){el.dataset.sure=1;el.textContent='Tap again to remove';return}delete el.dataset.sure;await db.doc('bookings/'+x.id).update({[x.list]:{[x.line]:{void:true,voidBy:me||'',voidAt:new Date().toISOString()}}})},
   tile:x=>{const r=room(x.id),s=state(r);if(s.b)viewBooking(s.b.id);else if(S.ro)return;else if(s.c==='dirty')act.clean(x);else if(s.c==='closed')roomForm(x.id);else bookingForm({room:x.id})},
-  in:async x=>{const b=S.books.find(z=>z.id===x.id),o=S.books.find(z=>z.id!==b.id&&z.room===b.room&&z.status==='in');if(o)throw say(o.guest+' has not checked out of '+rname(b)+' yet.');await setStatus(x.id,{status:'in',inAt:new Date().toISOString()},b.guest+' checked in')},
-  out:async x=>{if(S.set.money)return outForm(x.id);const b=S.books.find(z=>z.id===x.id);await setStatus(x.id,leave(b),b.guest+' checked out. '+rname(b)+' needs cleaning',true)},
-  early:async(x,el)=>{const b=S.books.find(z=>z.id===x.id);if(!el.dataset.sure){el.dataset.sure=1;el.textContent='Tap again to check in from today';return}
-    const o=S.books.find(z=>z.id!==b.id&&z.room===b.room&&z.status==='in');if(o)return viewBooking(b.id,o.guest+' has not checked out of '+rname(b)+' yet.');
-    try{await saveBooking({...b,in:today(),status:'in',inAt:new Date().toISOString()})}catch(e){return viewBooking(b.id,why(e))}
-    close();toast(b.guest+' checked in',()=>saveBooking({...b,inAt:null}))},
+  in:async x=>{const L=idsOf(x).map(byId);for(const b of L){const o=S.books.find(z=>z.id!==b.id&&z.room===b.room&&z.status==='in');if(o)throw say(o.guest+' has not checked out of '+rname(b)+' yet.')}await setStatus(L.map(b=>b.id),{status:'in',inAt:new Date().toISOString()},L[0].guest+' checked in'+(L.length>1?' to '+roomsOf(L):''))},
+  out:async x=>{const ids=idsOf(x);if(S.set.money)return outForm(ids);const L=ids.map(byId);await setStatus(ids,leave,L[0].guest+' checked out. '+roomsOf(L)+(L.length>1?' need':' needs')+' cleaning',true)},
+  early:async(x,el)=>{const L=idsOf(x).map(byId),b=L[0],solo=openOne;if(!el.dataset.sure){el.dataset.sure=1;el.textContent='Tap again to check in from today';return}
+    for(const b of L){const o=S.books.find(z=>z.id!==b.id&&z.room===b.room&&z.status==='in'),c=clash(S.books,b.room,today(),b.out,b.id);if(o||c)return viewBooking(b.id,o?o.guest+' has not checked out of '+rname(b)+' yet.':rname(b)+' is already booked for '+c.guest+', '+fmt(c.in)+' to '+(isOpen(c)?'no fixed date':fmt(c.out))+'.',solo)}
+    try{for(const b of L)await saveBooking({...b,in:today(),status:'in',inAt:new Date().toISOString()})}catch(e){return viewBooking(b.id,why(e),solo)}
+    close();toast(b.guest+' checked in',async()=>{for(const b of L)await saveBooking({...b,inAt:null})})},
   uncheck:x=>setStatus(x.id,{status:'booked',inAt:null},'Marked as not checked in'),
-  reopen:async x=>{const b=S.books.find(z=>z.id===x.id),o=S.books.find(z=>z.room===b.room&&z.status==='in');if(o)return viewBooking(b.id,o.guest+' is now staying in '+rname(b)+'.');await saveBooking({...b,status:'in',outAt:null,...(b.stay?{out:FAR}:{})});close();toast(b.guest+' is checked in again')},
-  noshow:x=>setStatus(x.id,{status:'cancelled',noshow:true},'Booking cancelled, guest did not arrive'),
-  extend:x=>extForm(x.id),wa:x=>waForm(x.id),
+  reopen:async x=>{const b=S.books.find(z=>z.id===x.id),o=S.books.find(z=>z.room===b.room&&z.status==='in');if(o)return viewBooking(b.id,o.guest+' is now staying in '+rname(b)+'.',openOne);await saveBooking({...b,status:'in',outAt:null,...(b.stay?{out:FAR}:{})});close();toast(b.guest+' is checked in again')},
+  noshow:x=>setStatus(idsOf(x),{status:'cancelled',noshow:true},'Booking cancelled, guest did not arrive'),
+  extend:x=>extForm(idsOf(x)),wa:x=>waForm(x.id),
   wacopy:async()=>{try{await navigator.clipboard.writeText($('wa-text').value)}catch{throw say('Your browser did not allow copying.')}$('ferr').textContent='';close();toast('Message copied')},
-  cancel:x=>setStatus(x.id,{status:'cancelled'},'Booking cancelled'),
+  cancel:x=>setStatus(idsOf(x),{status:'cancelled'},'Booking cancelled'),
   restore:async x=>{await saveBooking({...S.books.find(b=>b.id===x.id),status:'booked',noshow:false});close();toast('Booking restored')},
   clean:async x=>{await db.doc('rooms/'+x.id).update({hk:'clean'});toast(room(x.id).name+' marked clean',()=>db.doc('rooms/'+x.id).update({hk:'dirty'}))},
   move:async x=>{const a=room(x.id),g=S.rooms.filter(q=>(q.cat||'')===(a.cat||'')),b=g[g.indexOf(a)+ +x.by];if(!b)throw say(+x.by<0?'This room is already first in its category.':'This room is already last in its category.');const o=a.order||0,n=b.order||0;await db.doc('rooms/'+a.id).update({order:n});await db.doc('rooms/'+b.id).update({order:o});$('ferr').textContent='';moved(a.name,g.indexOf(a)+ +x.by+1)},
@@ -745,8 +812,8 @@ const act={
   back:()=>goMonth(-1),fwd:()=>goMonth(1),now:()=>{S.month=mon(today());S.pos=num(today())-1;vCal()},fit:()=>{S.fit=!S.fit;S.pos=S.month===mon(today())?num(today())-1:num(S.month);vCal()},share:()=>shareForm(),
   slip:async()=>{if(!slip)throw say('The slip is still being made. Try again in a moment.');try{await dl.save({filename:slip.name,data:slip.pdf})}catch(e){if(e?.code!=='declined')throw say(e?.code==='host_unavailable'?'This app cannot save files. Press and hold the slip to share it as a picture.':'The slip was not shared. Try again.')}},
   save:async x=>{if(!pic)throw say('The picture is still being made. Try again in a moment.');try{await dl.save({filename:(pic.name||'guest-rooms-'+pic.m.slice(0,7))+'.'+x.f,data:pic[x.f]})}catch(e){if(e?.code!=='declined')throw say(e?.code==='host_unavailable'?'This app cannot save files. Open the page in a browser, or press and hold the picture.':'The file was not saved. Try again.')}},
-  copybill:async x=>{const b=S.books.find(z=>z.id===x.id),l=bill(b),T=[(S.set.name||'Guest rooms')+': bill for '+b.guest,rname(b)+', '+fmt(b.in)+' to '+(isOpen(b)?fmt(today())+' (still staying)':fmt(b.out)),'',b.gratis?GR[b.gratis]:'Room rent, '+pl(l.n,'night')+': '+(l.unset?'not set':money(l.rent)),...(l.nr?[NIGHTLY+', '+pl(l.n,'night')+': '+(b.gratis==='all'?'free':money(l.nt))]:[]),...l.ch.map(c=>c.kind+', '+fmt(c.date)+': '+(b.gratis==='all'?'free':money(c.amount))),'Total: '+money(l.total),'Paid: '+money(l.paid),(l.due<0?'To refund: ':'Still to pay: ')+money(Math.abs(l.due))];try{await navigator.clipboard.writeText(T.join('\n'))}catch{return viewBooking(b.id,'Your browser did not allow copying.')}close();toast('Bill copied. Paste it into WhatsApp or a message')},
-  csv:async()=>{const c=v=>{v=String(v??'');if(/^[=+\-@\t\r]/.test(v)&&!/^\+?[\d\s()-]+$/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};const F=found(),K=S.set.money?[...new Set(F.flatMap(b=>lines(b.charges).map(x=>x.kind)))]:[],M=!!S.set.money;const rows=[['Guest','Type','Phone','Room category','Room','Arrives','Leaves','Guest category','Nights','Guests','Status','Checked in','Checked out','Host',...(M?['Gratis','Rent a night','Room rent',NIGHTLY,...K,'Total','Paid','Still to pay']:[]),'Notes'],...F.map(b=>{const l=bill(b);return[b.guest,tname(b),b.phone,room(b.room)?.cat,rname(b),b.in,isOpen(b)?'':b.out,GROUPS[grp(b)][0],l.n,b.count,stat(b),b.status==='in'||b.status==='out'?when(b.inAt):'',b.status==='out'?when(b.outAt):'',b.host,...(M?[GR[b.gratis],l.rate,l.rent,l.nt,...K.map(k=>sum(l.ch.filter(x=>x.kind===k))),l.total,l.paid,l.due]:[]),b.notes]})];try{await dl.save({filename:'guest-bookings-'+today()+'.csv',data:'\ufeff'+rows.map(r=>r.map(c).join(',')).join('\r\n')})}catch{toast('The file was not saved')}},
+  copybill:async x=>{const b=byId(x.id),l=bill(b),P=mates(b),A=P.length>1&&billSum(P),T=A?[(S.set.name||'Guest rooms')+': bill for '+b.guest,'',...A.q.map(({b,l})=>rname(b)+', '+fmt(b.in)+' to '+(isOpen(b)?fmt(today())+' (still staying)':fmt(b.out))+': '+(b.status==='cancelled'?'cancelled':b.gratis?'gratis':l.unset?'rent not set':'room rent, '+pl(l.n,'night')+' at '+money(l.rate)+', '+money(l.rent))),...(A.nt?[NIGHTLY+', all rooms: '+money(A.nt)]:[]),...A.ch.map(c=>c.kind+', '+fmt(c.date)+': '+(c.b.gratis==='all'?'free':money(c.amount))),'Total: '+money(A.total),'Paid: '+money(A.paid),(A.due<0?'To refund: ':'Still to pay: ')+money(Math.abs(A.due))]:[(S.set.name||'Guest rooms')+': bill for '+b.guest,rname(b)+', '+fmt(b.in)+' to '+(isOpen(b)?fmt(today())+' (still staying)':fmt(b.out)),'',b.gratis?GR[b.gratis]:'Room rent, '+pl(l.n,'night')+': '+(l.unset?'not set':money(l.rent)),...(l.nr?[NIGHTLY+', '+pl(l.n,'night')+': '+(b.gratis==='all'?'free':money(l.nt))]:[]),...l.ch.map(c=>c.kind+', '+fmt(c.date)+': '+(b.gratis==='all'?'free':money(c.amount))),'Total: '+money(l.total),'Paid: '+money(l.paid),(l.due<0?'To refund: ':'Still to pay: ')+money(Math.abs(l.due))];try{await navigator.clipboard.writeText(T.join('\n'))}catch{return viewBooking(b.id,'Your browser did not allow copying.')}close();toast('Bill copied. Paste it into WhatsApp or a message')},
+  csv:async()=>{const c=v=>{v=String(v??'');if(/^[=+\-@\t\r]/.test(v)&&!/^\+?[\d\s()-]+$/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};const F=found(),K=S.set.money?[...new Set(F.flatMap(b=>lines(b.charges).map(x=>x.kind)))]:[],M=!!S.set.money;const rows=[['Guest','Type','Phone','Room category','Room','Arrives','Leaves','Guest category','Nights','Guests','Status','Checked in','Checked out','Host',...(M?['Gratis','Rent a night','Room rent',NIGHTLY,...K,'Total','Paid','Still to pay']:[]),'Notes','Reservation number'],...F.map(b=>{const l=bill(b);return[b.guest,tname(b),b.phone,room(b.room)?.cat,rname(b),b.in,isOpen(b)?'':b.out,GROUPS[grp(b)][0],l.n,b.count,stat(b),b.status==='in'||b.status==='out'?when(b.inAt):'',b.status==='out'?when(b.outAt):'',b.host,...(M?[GR[b.gratis],l.rate,l.rent,l.nt,...K.map(k=>sum(l.ch.filter(x=>x.kind===k))),l.total,l.paid,l.due]:[]),b.notes,resNo(b)]})];try{await dl.save({filename:'guest-bookings-'+today()+'.csv',data:'\ufeff'+rows.map(r=>r.map(c).join(',')).join('\r\n')})}catch{toast('The file was not saved')}},
   examples:async()=>{
     const t=today(),ids=[];const R=[['Room 1','1 double',2],['Room 2','2 single',2],['Room 3','1 double',2,'dirty'],['Room 4','1 king, 1 sofa bed',3],['Room 5','2 single',2],['Family suite','2 double',4]];
     for(const[i,r]of R.entries()){const id=newId();ids.push(id);await db.doc('rooms/'+id).set({name:r[0],beds:r[1],sleeps:r[2],hk:r[3]||'clean',order:i+1,sample:true})}
@@ -769,7 +836,7 @@ setInterval(()=>{if(shown&&shown!==today()){show()}},30000);
 async function names(){
   if(!usr?.profiles)return;const ids=[...new Set(S.books.flatMap(b=>[...lines(b.charges),...lines(b.pays)].map(x=>x.by)).filter(Boolean))];if(!ids.length)return;
   const ps=await usr.profiles(ids),o={};for(const i of ids)o[i]=ps?.[i]?.name||'';const ch=JSON.stringify(o)!==JSON.stringify(S.names);S.names=o;
-  if(ch&&openId&&D.open&&!D.querySelector('[data-sure]'))viewBooking(openId);
+  if(ch&&openId&&D.open&&!D.querySelector('[data-sure]'))viewBooking(openId,'',openOne);
 }
 async function boot(h){
   if(offline.browser){$('msg').innerHTML='<div class="inst"><h1>Put this app on your iPhone</h1><ol><li>Tap the Share button in Safari. If you do not see it, tap the three dots first.</li><li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Leave <b>Open as Web App</b> on, if you see it, and tap <b>Add</b>.</li><li>With internet on, open <b>Guest Rooms</b> from your Home Screen.</li></ol><p class="mute">After that it works without internet. Your bookings stay on this phone and are not sent to this website.</p></div>';$('nav').hidden=true;return}
@@ -779,7 +846,7 @@ async function boot(h){
   if(!db)return bad('This phone did not allow the app to store bookings.');
   usr=await window.claude.use('user');S.ro=usr?.isOwner?(await usr.isOwner())===false:false;document.body.classList.toggle('ro',S.ro);
   const slow=setTimeout(()=>bad('Your bookings are taking long to open. Close the app and open it again.'),10000);
-  const sub=(k,ref,put)=>ref.onSnapshot(s=>{put(s);S.ready[k]=1;S.fresh[k]=!s.metadata?.fromCache;if(S.ready.rooms&&S.ready.bookings&&S.ready.settings&&S.ready.rates)clearTimeout(slow);show();if(h?.draft&&!S.ro&&S.ready.rooms&&S.ready.bookings&&S.ready.settings&&S.ready.rates){const d=h.draft;h=null;bookingForm(d)}else if(draft&&k!=='settings'&&$('b-rooms'))picks();else if(k==='bookings'&&openId&&D.open){const y=D.scrollTop;if(!D.querySelector('[data-sure]'))viewBooking(openId);D.scrollTop=y}if(k==='bookings')names()},e=>{clearTimeout(slow);bad(why(e))});
+  const sub=(k,ref,put)=>ref.onSnapshot(s=>{put(s);S.ready[k]=1;S.fresh[k]=!s.metadata?.fromCache;if(S.ready.rooms&&S.ready.bookings&&S.ready.settings&&S.ready.rates)clearTimeout(slow);show();if(h?.draft&&!S.ro&&S.ready.rooms&&S.ready.bookings&&S.ready.settings&&S.ready.rates){const d=h.draft;h=null;bookingForm(d)}else if(draft&&k!=='settings'&&$('b-rooms'))picks();else if(k==='bookings'&&openId&&D.open){const y=D.scrollTop;if(!D.querySelector('[data-sure]'))viewBooking(openId,'',openOne);D.scrollTop=y}if(k==='bookings')names()},e=>{clearTimeout(slow);bad(why(e))});
   const all=s=>s.docs.map(d=>({...d.data(),id:d.id}));
   sub('rooms',db.collection('rooms'),s=>{const l=all(s).sort((a,b)=>(a.order||0)-(b.order||0)),c=[...new Set(l.map(r=>r.cat||''))];S.rooms=l.sort((a,b)=>c.indexOf(a.cat||'')-c.indexOf(b.cat||''))});
   sub('bookings',db.collection('bookings'),s=>S.books=all(s));
