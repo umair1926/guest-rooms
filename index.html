@@ -87,8 +87,8 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 18px;margin:0}d
 #toast{position:fixed;z-index:20;left:50%;translate:-50%;bottom:92px;background:light-dark(#0c2b35,#e8f4f5);color:light-dark(#fff,#08212a);border-radius:12px;padding:8px 16px;display:flex;gap:12px;align-items:center;width:max-content;max-width:calc(100vw - 24px)}
 #toast button{background:none;border:0;color:inherit;text-decoration:underline}
 .start{max-width:620px;padding-block:40px}.start form{display:flex;gap:12px;align-items:end;margin:22px 0 14px}.start label{width:150px}
-</style></head><body>
-<header><div class="wrap"><span id="place">Guest rooms</span><span class="tag v" style="color:#0f4c5c;background:#fff">View only</span>
+#logo{height:38px;max-width:120px;object-fit:contain;background:#fff;border-radius:8px;padding:3px;margin-block:-6px}.lg{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.lg img{height:72px;max-width:150px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px}[hidden]{display:none!important}</style></head><body>
+<header><div class="wrap"><img id="logo" alt="" hidden><span id="place">Guest rooms</span><span class="tag v" style="color:#0f4c5c;background:#fff">View only</span>
 <nav id="nav" aria-label="Main"><button data-go="today">Today</button><button data-go="calendar">Calendar</button><button data-go="bookings">Bookings</button><button data-go="rooms">Rooms</button><button data-go="summary">Summary</button></nav></div></header>
 <div class="wrap" id="msg" role="status"><p style="padding-block:40px">Opening your rooms…</p></div>
 <main id="app" hidden>
@@ -162,7 +162,8 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 18px;margin:0}d
     },
     // Puts the file's data in place of what is here, in one step. What was here is kept once, for Undo.
     async restore(b){const m=await all(),old={};for(const k in m)if(DATA.test(k))old[k]=m[k];
-      await tx('readwrite',s=>{for(const k in old)s.delete(k);for(const k in b.docs)s.put(b.docs[k],k);s.put({docs:old,backup:m['meta/backup']||{}},'meta/before');s.put({at:b.savedAt||null,changes:0},'meta/backup')});await changed();persist()},
+      const docs={...b.docs};if(!docs['settings/logo']&&old['settings/logo'])docs['settings/logo']=old['settings/logo']; // an older file without a logo keeps the one here
+      await tx('readwrite',s=>{for(const k in old)s.delete(k);for(const k in docs)s.put(docs[k],k);s.put({docs:old,backup:m['meta/backup']||{}},'meta/before');s.put({at:b.savedAt||null,changes:0},'meta/backup')});await changed();persist()},
     async undo(){const b=await one('meta/before');if(!b)return;const m=await all();await tx('readwrite',s=>{for(const k in m)if(DATA.test(k))s.delete(k);for(const k in b.docs)s.put(b.docs[k],k);s.put(b.backup,'meta/backup');s.delete('meta/before')});await changed()},
     async status(){let ready=false,kept=false;try{ready=!!(await caches.match('index.html'))&&!!navigator.serviceWorker?.controller}catch{}try{kept=!!(await navigator.storage?.persisted?.())}catch{}return{ready,kept}},
     app:touch&&navigator.standalone===true,browser:touch&&navigator.standalone===false
@@ -420,7 +421,7 @@ async function slipCanvas(b,who){
   const put=(t,x,y,f,col=ink,al='left')=>{g.font=f+' '+F;g.fillStyle=col;g.textAlign=al;g.textBaseline='alphabetic';g.fillText(t,x,y)};
   const bar=(t,y)=>{g.fillStyle='#134e5e';g.fillRect(M,y,W-2*M,58);put(t,W/2,y+40,'700 30px','#fff','center')};
   const rule=(y,w=1.5)=>{g.fillStyle='#b9c8cc';g.fillRect(M,y,W-2*M,w)};
-  g.fillStyle='#fff';g.fillRect(0,0,W,H);let y=130;
+  g.fillStyle='#fff';g.fillRect(0,0,W,H);let y=130;if(logo){const k=Math.min(180/logo.naturalHeight,700/logo.naturalWidth),w=logo.naturalWidth*k,h=logo.naturalHeight*k;g.imageSmoothingQuality='high';g.drawImage(logo,(W-w)/2,48,w,h);y=48+h+62}
   for(const t of wrap(place,'700 44px',W-2*M)){put(t,W/2,y,'700 44px',ink,'center');y+=54}
   put('ROOM RESERVATION ACKNOWLEDGEMENT',W/2,y+16,'600 32px',mute,'center');y+=56;
   bar('Reservation details',y);y+=106;put('It is our pleasure to welcome you with the following details.',M,y,'400 26px');y+=56;
@@ -547,8 +548,27 @@ function roomForm(id){
 <label class="ck"><input type="checkbox" id="m-dirty" ${r.hk==='dirty'?'checked':''}>Needs cleaning</label><label class="ck"><input type="checkbox" id="m-closed" ${r.closed?'checked':''}>Out of use, so it can't be booked</label>
 <p class="err" id="ferr" role="alert"></p><div class="acts"><button class="main" id="fsave">Save room</button>${id?`<button type="button" class="danger" data-act="delroom" data-id="${esc(id)}">Delete room</button><button type="button" data-act="move" data-by="-1" data-id="${esc(id)}">Move up</button><button type="button" data-act="move" data-by="1" data-id="${esc(id)}">Move down</button>`:''}</div></form>`);
 }
+let logo=null;
+const logoBox=()=>logo?`<img alt="Your logo" src="${esc(logo.src)}"><button type="button" data-act="logo">Change logo</button><button type="button" class="danger" data-act="nologo">Remove</button>`:'<button type="button" data-act="logo">Add logo</button>';
+async function logoShow(v){
+  let i=null;if(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v?.src||'')){i=new Image();i.src=v.src;try{await i.decode()}catch{i=null}}
+  logo=i;const h=$('logo');h.hidden=!i;if(i)h.src=i.src;else h.removeAttribute('src');if($('lg'))$('lg').innerHTML=logoBox();
+}
+// Makes the picture small and cuts off empty white or clear edges.
+async function logoMake(f){
+  const u=URL.createObjectURL(f),i=new Image();
+  try{i.src=u;await i.decode();if(!i.naturalWidth)throw 0;
+    const k=Math.min(1,1200/Math.max(i.naturalWidth,i.naturalHeight)),c=document.createElement('canvas'),w=c.width=Math.max(1,Math.round(i.naturalWidth*k)),h=c.height=Math.max(1,Math.round(i.naturalHeight*k)),g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(i,0,0,w,h);
+    const d=g.getImageData(0,0,w,h).data;let a=w,b=h,x=-1,y=-1;for(let q=0,n=0;q<h;q++)for(let p=0;p<w;p++,n+=4)if(d[n+3]>12&&(d[n]<244||d[n+1]<244||d[n+2]<244)){if(p<a)a=p;if(p>x)x=p;if(q<b)b=q;if(q>y)y=q}
+    if(x<0){a=b=0;x=w-1;y=h-1}const cw=x-a+1,ch=y-b+1,m=Math.min(1,480/Math.max(cw,ch)),o=document.createElement('canvas');o.width=Math.max(1,Math.round(cw*m));o.height=Math.max(1,Math.round(ch*m));const t=o.getContext('2d');t.imageSmoothingQuality='high';t.drawImage(c,a,b,cw,ch,0,0,o.width,o.height);return o.toDataURL('image/png')
+  }catch{throw say('This picture could not be opened. Choose a photo or a PNG picture.')}finally{URL.revokeObjectURL(u)}
+}
+document.addEventListener('change',async e=>{
+  if(e.target.id!=='lg-file')return;const f=e.target.files[0];e.target.value='';if(!f)return;$('ferr').textContent='';
+  try{await db.doc('settings/logo').set({src:await logoMake(f)});toast('Logo saved on this phone')}catch(x){if($('ferr'))$('ferr').textContent=why(x);toast(why(x))}
+});
 function settingsForm(){
-  draft=null;open(`<form id="f-set">${head('Settings')}<label>Name of your guest house<input id="s-name" maxlength="60" value="${esc(S.set.name)}"></label><label class="ck"><input type="checkbox" id="s-money" ${S.set.money?'checked':''}>Guests pay for their stay</label><label>Currency<input id="s-cur" maxlength="6" placeholder="Rs, $, €" value="${esc(S.set.currency)}"></label><fieldset><legend>Supervisors shown to guests</legend><p class="mute">Clear a name to remove that person.</p>${[...staff(),{}].map((w,k)=>`<div class="sf"><input id="sf-r-${k}" aria-label="Post" maxlength="60" placeholder="${w.name?'Post':'Add another: post'}" value="${esc(w.role)}"><input id="sf-n-${k}" aria-label="Name" maxlength="60" placeholder="Name" value="${esc(w.name)}"><input id="sf-p-${k}" aria-label="Phone" type="tel" maxlength="40" placeholder="Phone" value="${esc(w.phone)}"></div>`).join('')}</fieldset><label>WhatsApp confirmation message<textarea id="s-wa" rows="14" maxlength="5000">${esc(S.set.wa)}</textarea></label><p class="mute">The app fills in these blanks for each guest: ${Object.entries(BLANKS).map(([k,v])=>'<b>{'+k+'}</b> '+v.toLowerCase()).join(', ')}. Leave the message empty to use a short standard one.</p><label>Name at the top of the PDF slip<input id="s-slip" maxlength="120" value="${esc(S.set.slip?.name)}"></label><label>Terms and conditions on the PDF slip, one on each line<textarea id="s-terms" rows="10" maxlength="6000">${esc(S.set.slip?.terms)}</textarea></label><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save settings</button></form>`);
+  draft=null;open(`<form id="f-set">${head('Settings')}<fieldset><legend>Logo</legend><div class="lg" id="lg">${logoBox()}</div><p class="mute">Shown at the top of the app and on the PDF slip. It is kept only on this phone and in your backup file.</p><input type="file" id="lg-file" accept="image/*" aria-label="Logo picture" hidden></fieldset><label>Name of your guest house<input id="s-name" maxlength="60" value="${esc(S.set.name)}"></label><label class="ck"><input type="checkbox" id="s-money" ${S.set.money?'checked':''}>Guests pay for their stay</label><label>Currency<input id="s-cur" maxlength="6" placeholder="Rs, $, €" value="${esc(S.set.currency)}"></label><fieldset><legend>Supervisors shown to guests</legend><p class="mute">Clear a name to remove that person.</p>${[...staff(),{}].map((w,k)=>`<div class="sf"><input id="sf-r-${k}" aria-label="Post" maxlength="60" placeholder="${w.name?'Post':'Add another: post'}" value="${esc(w.role)}"><input id="sf-n-${k}" aria-label="Name" maxlength="60" placeholder="Name" value="${esc(w.name)}"><input id="sf-p-${k}" aria-label="Phone" type="tel" maxlength="40" placeholder="Phone" value="${esc(w.phone)}"></div>`).join('')}</fieldset><label>WhatsApp confirmation message<textarea id="s-wa" rows="14" maxlength="5000">${esc(S.set.wa)}</textarea></label><p class="mute">The app fills in these blanks for each guest: ${Object.entries(BLANKS).map(([k,v])=>'<b>{'+k+'}</b> '+v.toLowerCase()).join(', ')}. Leave the message empty to use a short standard one.</p><label>Name at the top of the PDF slip<input id="s-slip" maxlength="120" value="${esc(S.set.slip?.name)}"></label><label>Terms and conditions on the PDF slip, one on each line<textarea id="s-terms" rows="10" maxlength="6000">${esc(S.set.slip?.terms)}</textarea></label><p class="err" id="ferr" role="alert"></p><button class="main" id="fsave">Save settings</button></form>`);
 }
 const submit={
   async 'f-start'(){const n=Math.min(60,Math.max(1,+$('howmany').value||1));for(let i=1;i<=n;i++)await db.doc('rooms/'+newId()).set({name:'Room '+i,order:i,hk:'clean'});toast(pl(n,'room')+' created')},
@@ -695,6 +715,8 @@ document.addEventListener('change',async e=>{
   try{got=offline.read(await f.text());$('bk-what').textContent='This file has '+pl(got.rooms,'room')+' and '+pl(got.bookings,'booking')+(got.savedAt?', saved '+when(got.savedAt):'')+'.'+(S.rooms.length?' It will replace the '+pl(S.rooms.length,'room')+' and '+pl(S.books.length,'booking')+' on this phone now.':'');$('bk-sure').hidden=false}catch(x){$('ferr').textContent=why(x)}
 });
 const act={
+  logo:()=>$('lg-file').click(),
+  nologo:async()=>{const src=logo?.src;await db.doc('settings/logo').delete();toast('Logo removed',()=>db.doc('settings/logo').set({src}))},
   backup:backupForm,
   bksave:async()=>{try{await offline.save({filename:'guest-rooms-backup-'+today()+'.json',data:pack.text})}catch(e){if(e?.code==='declined')return;throw say('The backup was not saved. Try again.')}await offline.packed(pack.changes);close();toast('Backup made')},
   bkload:async()=>{if(!got)throw say('Choose the file first.');const had=S.rooms.length;await offline.restore(got);close();toast(pl(got.bookings,'booking')+' and '+pl(got.rooms,'room')+' brought in',had?()=>offline.undo():null)},
@@ -762,6 +784,7 @@ async function boot(h){
   sub('rooms',db.collection('rooms'),s=>{const l=all(s).sort((a,b)=>(a.order||0)-(b.order||0)),c=[...new Set(l.map(r=>r.cat||''))];S.rooms=l.sort((a,b)=>c.indexOf(a.cat||'')-c.indexOf(b.cat||''))});
   sub('bookings',db.collection('bookings'),s=>S.books=all(s));
   sub('rates',db.doc('settings/rates'),s=>S.rt=s.exists?s.data():{});
+  db.doc('settings/logo').onSnapshot(s=>logoShow(s.exists?s.data():null),()=>{});
   sub('settings',db.doc('settings/main'),s=>S.set=s.exists?s.data():{});
   dl=await window.claude.use('downloads');show();
   me=await usr?.id?.()||null;names();
